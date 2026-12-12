@@ -104,7 +104,8 @@ def seed_project_alpha(session: Session) -> None:
     """Import four synthetic meetings and append missing gold events on restart."""
     for meeting_id, title, started_at in MEETINGS:
         _import_fixture(session, meeting_id, title, started_at)
-    session.flush()
+        # Persist speakers before the next meeting looks them up by ID.
+        session.flush()
 
     for topic_id, label in (
         ("api-pagination", "API pagination"),
