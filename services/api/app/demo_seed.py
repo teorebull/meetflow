@@ -221,7 +221,10 @@ def seed_project_alpha(session: Session) -> None:
                 "Authentication is deployed, so the QA team can now test "
                 "pagination end to end."
             ),
-            reason_text="Andreu reported authentication deployed; QA is not confirmed complete.",
+            reason_text=(
+                "Andreu reported authentication deployed; "
+                "QA is not confirmed complete."
+            ),
         ),
         dict(
             event_id="e-pagination-due-reaffirmed",

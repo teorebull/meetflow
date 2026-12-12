@@ -67,7 +67,10 @@ def project_commitment_state(
                 raise ValueError("Stale previous status in commitment event")
             status = current["status"]
         elif event.event_type == "due_date_reaffirmed":
-            if previous.get("due_date") != due_date or current.get("due_date") != due_date:
+            if (
+                previous.get("due_date") != due_date
+                or current.get("due_date") != due_date
+            ):
                 raise ValueError("Reaffirmation cannot silently revise a deadline")
         # Dependency and progress reports do not overwrite accepted state.
     return ProjectedCommitment(
