@@ -16,6 +16,8 @@ def test_demo_endpoint_returns_synthetic_meeting() -> None:
     assert [segment.id for segment in payload.meeting.segments] == [
         "alpha-m1-s001",
         "alpha-m1-s002",
+        "alpha-m1-s003",
+        "alpha-m1-s004",
     ]
 
 

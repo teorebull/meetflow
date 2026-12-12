@@ -1,0 +1,4 @@
+[00:00] Marc: Are we ready for the pagination tests?
+[00:40] Andreu: We need authentication to be ready before pagination can be tested end to end.
+[01:25] Anna: The pagination implementation is progressing, but I haven't finished it.
+[02:10] Marc: Let's review this dependency at the next meeting.

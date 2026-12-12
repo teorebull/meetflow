@@ -2,6 +2,8 @@ export type Segment = {
   id: string;
   speaker: string;
   raw_text: string;
+  line_number: number;
+  timestamp_ms: number;
 };
 
 export type Meeting = {

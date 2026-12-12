@@ -1,0 +1,4 @@
+[00:00] Marc: We should ship the API pagination changes this sprint.
+[00:45] Anna: I'll implement the API pagination by Friday, December 4.
+[01:30] Andreu: I'll review the authentication changes next week.
+[02:05] Marc: Great, let's track pagination separately from authentication.

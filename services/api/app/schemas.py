@@ -6,13 +6,15 @@ from pydantic import BaseModel, ConfigDict
 
 
 class Segment(BaseModel):
-    """An immutable-looking transcript segment for the demo response."""
+    """An immutable transcript segment with source location metadata."""
 
     model_config = ConfigDict(frozen=True)
 
     id: str
     speaker: str
     raw_text: str
+    line_number: int
+    timestamp_ms: int
 
 
 class Meeting(BaseModel):
