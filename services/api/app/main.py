@@ -17,6 +17,8 @@ from .api_schemas import (
     MeetingImportResponse,
     MeetingListResponse,
     MeetingSummary,
+    QuestionRequest,
+    QuestionResponse,
     SegmentListResponse,
     TimelineEventResponse,
 )
@@ -30,6 +32,7 @@ from .models import (
     TranscriptModel,
 )
 from .persistence import import_transcript
+from .questions import answer_question
 from .schemas import DemoMeetingResponse, Meeting, Segment, Workspace
 
 
@@ -240,6 +243,19 @@ def create_app(
             current_due_date=commitment.current_due_date,
             current_status=commitment.current_status,
             events=event_responses,
+        )
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/questions",
+        response_model=QuestionResponse,
+    )
+    def ask_question(
+        workspace_id: str,
+        payload: QuestionRequest,
+        session: Session = Depends(get_session),
+    ) -> QuestionResponse:
+        return answer_question(
+            session, workspace_id=workspace_id, question=payload.question
         )
 
     return app

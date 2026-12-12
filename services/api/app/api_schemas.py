@@ -78,3 +78,20 @@ class CommitmentTimelineResponse(BaseModel):
     current_due_date: str | None
     current_status: str
     events: list[TimelineEventResponse]
+
+
+class QuestionRequest(BaseModel):
+    question: str = Field(min_length=1)
+
+
+class AnswerSentence(BaseModel):
+    text: str
+    evidence_segment_ids: list[str]
+
+
+class QuestionResponse(BaseModel):
+    answer_status: Literal["supported", "partial", "insufficient_evidence"]
+    question: str
+    sentences: list[AnswerSentence]
+    limitations: list[str]
+    query_trace_id: str

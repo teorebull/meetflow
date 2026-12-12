@@ -1,6 +1,6 @@
 # MeetFlow - The Memory of Your Team's Decisions
 
-**Status:** Tasks 1-4 implemented; later product milestones remain unimplemented.
+**Status:** Tasks 1-5 implemented; later product milestones remain unimplemented.
 **Planning baseline:** 11 December 2026.  
 **Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
 
@@ -90,8 +90,8 @@ Only claim features from this statement after implementing and verifying them.
 
 The current app is an offline FastAPI and React demo. It imports synthetic text
 meetings into a local SQLite database, exposes their source segments, and shows
-the first curated commitment timeline with exact evidence links. It does not yet
-implement Q&A or AI extraction.
+the first curated commitment timeline with exact evidence links, and supports one
+deterministic evidence-backed question. AI extraction is not yet implemented.
 
 ### Backend
 
@@ -113,6 +113,7 @@ POST /api/v1/workspaces/{workspace_id}/meetings
 GET  /api/v1/workspaces/{workspace_id}/meetings
 GET  /api/v1/meetings/{meeting_id}/segments
 GET  /api/v1/commitments/{commitment_id}/timeline
+POST /api/v1/workspaces/{workspace_id}/questions
 ```
 
 The app also ensures the current schema exists when it starts; the Alembic
@@ -120,7 +121,9 @@ command above records the explicit migration state for a database.
 
 The default demo seeds the curated Project Alpha API pagination timeline. The
 frontend displays the original commitment and authentication dependency event;
-selecting an evidence button opens the exact cited transcript segment.
+selecting an evidence button opens the exact cited transcript segment. The Ask
+MeetFlow form supports “What did Anna originally promise?” and abstains with
+`insufficient_evidence` for unsupported questions.
 
 ### Frontend
 

@@ -60,3 +60,16 @@ export type CommitmentTimeline = {
   current_status: string;
   events: TimelineEvent[];
 };
+
+export type AnswerSentence = {
+  text: string;
+  evidence_segment_ids: string[];
+};
+
+export type QuestionResponse = {
+  answer_status: "supported" | "partial" | "insufficient_evidence";
+  question: string;
+  sentences: AnswerSentence[];
+  limitations: string[];
+  query_trace_id: string;
+};

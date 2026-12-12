@@ -114,6 +114,58 @@ blockquote {
   font-size: 1.05rem;
 }
 
+.question-form {
+  display: grid;
+  gap: 8px;
+}
+
+.question-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.question-controls input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #cbd0ed;
+  border-radius: 8px;
+  font: inherit;
+}
+
+.question-controls button {
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 8px;
+  color: white;
+  background: #5b65a8;
+  cursor: pointer;
+}
+
+.question-controls button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.answer {
+  margin-top: 20px;
+}
+
+.answer-status {
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.answer-sentence {
+  padding: 12px;
+  border-left: 3px solid #5b65a8;
+  background: #f8f9fd;
+}
+
+.answer-sentence p {
+  margin-top: 0;
+}
+
 .error {
   color: #a32d3b;
 }
