@@ -1,0 +1,82 @@
+# 06 - Roadmap: build reliable project memory in vertical slices
+
+The project is intentionally ordered around **cross-meeting reasoning**, not around recording audio. Each milestone should deliver something visible and testable.
+
+## Milestone 0 - Local foundation
+
+- Git repo, root docs, AGENTS.md, Python and React scaffolds, tests, type checks, CI basic workflow.
+- `Workspace`, `Meeting`, `Transcript`, `Segment` schemas and fixture parser.
+- One simple API to import a synthetic text transcript and list segments.
+
+**Definition of done:** local backend/frontend start, tests pass, source text/metadata can be inspected. No paid API.
+
+## Milestone 1 - Deterministic historical record
+
+- Add Person, Topic, Commitment, CommitmentEvent and EvidenceLink tables.
+- Import the Project Alpha fixture with manually annotated gold events.
+- Build the initial topic timeline for pagination with visible source links.
+- Implement idempotent import and current-state projection.
+
+**Definition of done:** importing four meetings yields one coherent, chronological pagination history. Reimport duplicates nothing.
+
+## Milestone 2 - Reviewable AI extraction
+
+- Add provider-neutral extraction interface; fixture provider as default.
+- Optional local/BYOK structured extraction with Pydantic validation.
+- Review queue: accept/reject/edit proposed commitment and decision events.
+- Track extraction model/run metadata, evidence and reviewer corrections.
+
+**Definition of done:** ambiguous owner/due date is flagged rather than invented. No extracted proposal overwrites accepted history.
+
+## Milestone 3 - Cross-meeting linking and change detection
+
+- Candidate matching to existing commitments/topics/persons.
+- Suggested change types: due, owner, status, reversal, dependency.
+- Explicit vs unconfirmed vs unknown explanations.
+- Per-person timeline; per-topic decision history.
+
+**Definition of done:** handles Anna/Andreu scenario, shows correct original/new values, and does not invent an unsupported causal story.
+
+## Milestone 4 - Evidence-backed natural-language questions
+
+- Start with deterministic queries over accepted events (who/what/when).
+- Add structured retrieval + FTS5 for free-form text lookup.
+- Optional model-generated explanation from a bounded evidence bundle.
+- Citation resolver, out-of-scope filtering, insufficient-evidence behavior.
+
+**Definition of done:** four north-star queries pass a manually reviewed golden evaluation set; every displayed claim has a valid source segment.
+
+## Milestone 5 - Actual recording support
+
+- Import audio with file size/duration limits, locally transcribe with faster-whisper.
+- Preserve segment timestamps and map source viewer to audio playback.
+- Optional speaker diarization only after text pipeline is validated.
+- Consent/recording disclosure, retention policy, user deletion controls.
+
+**Definition of done:** a short authorized sample recording produces editable transcript text with timestamps; unsupported voices/speakers stay unlabeled.
+
+## Milestone 6 - Review-before-action integration
+
+- Draft GitHub issue descriptions from accepted commitments.
+- Display exact target repository/title/body, require user confirmation.
+- Use GitHub official API with least-privilege tokens.
+- Retry/idempotency/reconciliation; report actual success or failure.
+
+**Definition of done:** one approved issue can be created in a test repo, confirmed via response, and linked back to source evidence. No automatic external writes.
+
+## Milestone 7 - Downloadable release and portfolio polish
+
+- One-command local startup or Docker Compose after technical validation.
+- Seeded demo workspace (synthetic only), screenshot or video demo, README and architecture diagram.
+- Cross-platform install test and clear local data path/deletion.
+- Benchmarks with accuracy/failure metrics and candid limitations.
+
+**Definition of done:** a new developer can install and run the sample without credentials, and verify timelines + Q&A without internet-based inference.
+
+## Feature gates to prevent scope creep
+
+**Do not begin audio, cloud hosting, multi-user access, complex diarization, Teams bot integration, graph DB or multi-agent swarm** until the cross-meeting timeline and four sample questions work from synthetic transcripts.
+
+## Anti-goal: optimizing for a good screenshot only
+
+A visual demo without provenance, test cases, or trustworthy change attribution is less impressive than a less flashy app that can explain the history correctly. Tests and evidence links are core product features, not optional polish.

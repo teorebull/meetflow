@@ -1,0 +1,87 @@
+# MeetFlow - The Memory of Your Team's Decisions
+
+**Status:** product and engineering planning pack; no application code has been implemented yet.  
+**Planning baseline:** 11 December 2026.  
+**Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
+
+## Product in one sentence
+
+MeetFlow transforms a series of meeting transcripts into **evidence-backed, versioned project memory**: who committed to what, what changed later, and what the meetings actually establish about why it changed.
+
+## North-star demonstration
+
+Load four **synthetic** sprint meeting transcripts. Open the "API pagination" timeline and inspect:
+
+1. Anna promises to finish pagination by December 4.
+2. Andreu flags an authentication dependency in a subsequent meeting.
+3. Anna explicitly moves her target to December 10 and cites the blocked authentication work.
+4. Authentication becomes available, but the pagination commitment is still due December 10.
+
+Ask: **"Why was the API release delayed?"** MeetFlow traces the relevant statements, distinguishes explicitly stated reasons from speculation, and links every claim to a specific meeting and transcript segment.
+
+Other supported questions:
+
+- "What did Anna originally promise?"
+- "Which decisions have been reversed this month?"
+- "What changed between meetings two and four?"
+- "What commitments does Andreu currently own?"
+
+## Decisions made for the initial version
+
+1. **Memory first, transcription later.** Import text/Markdown transcripts with known speakers and dates before adding audio processing or speaker diarization.
+2. **Evidence is mandatory.** A purported commitment, change, reason, or Q&A claim must point to an existing source segment. Missing evidence yields "unknown" or "not established."
+3. **Versioned records, not overwritten task summaries.** Keep an append-only history of accepted changes; current status is a derived view.
+4. **Humans confirm ambiguous changes.** AI may propose entity matches, owners, or causal links; a review queue resolves uncertain proposals.
+5. **Local-first and low-cost.** Python/FastAPI, SQLite/FTS5, React/TypeScript. The fixture-backed demo works without any model API key.
+6. **Optional LLMs.** A model-provider interface permits local inference or bring-your-own API key; never tie data to one vendor.
+7. **No unattended external writes.** Integrations such as GitHub issue creation are deferred and must require review, destination selection, and explicit confirmation.
+8. **Built using coding agents, not by accepting unverified generated code.** Small implementation increments with tests and manual inspection.
+
+## Read in this order
+
+| File | Why it matters |
+| --- | --- |
+| [01 - Product and scope](docs/01_product_and_scope.md) | Users, outcomes, differentiator, acceptance criteria |
+| [02 - Data model and provenance](docs/02_information_model_and_provenance.md) | People, evidence, commitments, versions, contradictions, explanations |
+| [03 - Architecture and AI pipeline](docs/03_architecture_and_agent_design.md) | APIs, storage, orchestration, grounding, approval boundaries |
+| [04 - Development setup](docs/04_development_setup.md) | Local environment, stack, proposed repository structure |
+| [05 - Coding-agent workflow](docs/05_ai_coding_agent_workflow.md) | Antigravity/Claude workflow and guardrails |
+| [06 - Roadmap](docs/06_roadmap_and_milestones.md) | Vertical slices and feature gates |
+| [07 - Budget and distribution](docs/07_budget_and_distribution.md) | Run costs, model options, installability |
+| [08 - Evaluation, risk, and ethics](docs/08_evaluation_risks_and_ethics.md) | Gold dataset, measurable agent quality, privacy |
+| [09 - First sprint and decisions](docs/09_first_sprint_and_decision_log.md) | Concrete tasks and copy/paste coding-agent prompt |
+| [10 - Sources](docs/10_references.md) | Verified framework and policy references |
+| [11 - Demo scenario and gold answers](docs/11_demo_scenario_and_gold_answers.md) | A usable four-meeting synthetic test case |
+| [12 - API and UX contract](docs/12_api_and_ui_contract.md) | Screen flows, initial REST contracts, interaction states |
+| [AGENTS.md](AGENTS.md) | Rules for AI coding assistants editing the repository |
+
+## Product boundaries
+
+**MeetFlow is not** a surveillance tool, employee productivity scorer, autonomous judge of blame, or a mechanism for predicting human motives. It tracks **documented statements and reviewed interpretations**, not objective truth about what happened outside the recorded discussion.
+
+**Source data:** the first demo uses fabricated names and synthetic transcripts. Do not upload workplace recordings, private meeting content, or employer information to personal cloud-model accounts without authorization and appropriate data-protection safeguards.
+
+## Future repo structure (not yet implemented)
+
+```text
+meetflow/
+  README.md
+  AGENTS.md
+  docs/
+  apps/web/                    # React, TypeScript, Vite
+  services/api/                # FastAPI HTTP application
+  services/domain/             # commitments, events, evidence, identity
+  services/ingestion/          # transcript parsers and import pipeline
+  services/ai/                 # provider adapters, extraction, linking, Q&A
+  services/integrations/       # optional approved external actions
+  data/fixtures/              # fabricated meetings and gold labels
+  tests/                      # domain, API, retrieval, model-eval tests
+  scripts/
+  .github/workflows/
+```
+
+## Portfolio thesis
+
+> I built a local-first agentic meeting-intelligence product that transforms transcripts into a versioned, evidence-linked record of project commitments and decisions. It resolves cross-meeting changes, answers historical questions with traceable sources, and gates ambiguous or external actions behind human review. I evaluated extraction, entity resolution, change attribution, and citation grounding against synthetic gold-standard meeting histories.
+
+Only claim features from this statement after implementing and verifying them.
