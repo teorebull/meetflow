@@ -21,3 +21,42 @@ export type DemoMeetingResponse = {
   };
   meeting: Meeting;
 };
+
+export type TimelineEvidence = {
+  id: string;
+  segment_id: string;
+  meeting_id: string;
+  speaker: string;
+  raw_text: string;
+  line_number: number;
+  timestamp_ms: number;
+  role: string;
+  quoted_span: string | null;
+};
+
+export type TimelineEvent = {
+  id: string;
+  event_type: string;
+  meeting_id: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  old_value: Record<string, unknown>;
+  new_value: Record<string, unknown>;
+  reason_status: string;
+  reason_text: string | null;
+  review_state: string;
+  sequence: number;
+  evidence: TimelineEvidence[];
+};
+
+export type CommitmentTimeline = {
+  commitment_id: string;
+  topic_id: string;
+  topic_label: string;
+  action: string;
+  current_owner_id: string | null;
+  current_owner_name: string | null;
+  current_due_date: string | null;
+  current_status: string;
+  events: TimelineEvent[];
+};

@@ -63,6 +63,57 @@ h2 {
   margin-bottom: 0;
 }
 
+.timeline {
+  display: grid;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.timeline-event {
+  padding: 16px;
+  border-left: 3px solid #5b65a8;
+  background: #f8f9fd;
+}
+
+.event-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.event-heading span {
+  color: #687087;
+  font-size: 0.9rem;
+}
+
+.evidence-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.evidence-button {
+  padding: 8px 12px;
+  border: 1px solid #8a91d2;
+  border-radius: 999px;
+  color: #394277;
+  background: white;
+  cursor: pointer;
+}
+
+.source-panel {
+  margin-top: 24px;
+  padding: 16px;
+  border: 1px solid #cbd0ed;
+  border-radius: 10px;
+  background: #f1f3ff;
+}
+
+blockquote {
+  margin: 12px 0;
+  font-size: 1.05rem;
+}
+
 .error {
   color: #a32d3b;
 }

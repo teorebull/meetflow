@@ -93,3 +93,85 @@ class SegmentModel(Base):
     speaker_person: Mapped[PersonModel | None] = relationship(
         back_populates="segments"
     )
+
+
+class TopicModel(Base):
+    __tablename__ = "topics"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    commitments: Mapped[list["CommitmentModel"]] = relationship(
+        back_populates="topic"
+    )
+
+
+class CommitmentModel(Base):
+    __tablename__ = "commitments"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    topic_id: Mapped[str] = mapped_column(ForeignKey("topics.id"), nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    current_owner_person_id: Mapped[str | None] = mapped_column(
+        ForeignKey("people.id"), nullable=True
+    )
+    current_due_date: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    current_status: Mapped[str] = mapped_column(String(50), nullable=False)
+
+    topic: Mapped[TopicModel] = relationship(back_populates="commitments")
+    events: Mapped[list["CommitmentEventModel"]] = relationship(
+        back_populates="commitment", cascade="all, delete-orphan"
+    )
+    owner: Mapped[PersonModel | None] = relationship()
+
+
+class CommitmentEventModel(Base):
+    __tablename__ = "commitment_events"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    commitment_id: Mapped[str] = mapped_column(
+        ForeignKey("commitments.id"), nullable=False, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    meeting_id: Mapped[str] = mapped_column(
+        ForeignKey("meetings.id"), nullable=False
+    )
+    actor_id: Mapped[str | None] = mapped_column(
+        ForeignKey("people.id"), nullable=True
+    )
+    old_json: Mapped[str] = mapped_column(Text, nullable=False)
+    new_json: Mapped[str] = mapped_column(Text, nullable=False)
+    reason_status: Mapped[str] = mapped_column(String(50), nullable=False)
+    reason_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    review_state: Mapped[str] = mapped_column(String(50), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    commitment: Mapped[CommitmentModel] = relationship(back_populates="events")
+    meeting: Mapped[MeetingModel] = relationship()
+    actor: Mapped[PersonModel | None] = relationship(foreign_keys=[actor_id])
+    evidence_links: Mapped[list["EvidenceLinkModel"]] = relationship(
+        back_populates="event", cascade="all, delete-orphan"
+    )
+
+
+class EvidenceLinkModel(Base):
+    __tablename__ = "evidence_links"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    commitment_event_id: Mapped[str] = mapped_column(
+        ForeignKey("commitment_events.id"), nullable=False, index=True
+    )
+    segment_id: Mapped[str] = mapped_column(
+        ForeignKey("segments.id"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(50), nullable=False)
+    quoted_span: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    event: Mapped[CommitmentEventModel] = relationship(back_populates="evidence_links")
+    segment: Mapped[SegmentModel] = relationship()

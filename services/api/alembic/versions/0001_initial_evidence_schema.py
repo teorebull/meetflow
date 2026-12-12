@@ -3,6 +3,7 @@
 from typing import Sequence, Union
 
 import sqlalchemy as sa
+from sqlalchemy import inspect
 
 from alembic import op
 
@@ -13,6 +14,11 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    existing_tables = inspect(op.get_bind()).get_table_names()
+    required_tables = {"workspaces", "people", "meetings", "transcripts", "segments"}
+    if required_tables.issubset(existing_tables):
+        return
+
     op.create_table(
         "workspaces",
         sa.Column("id", sa.String(length=255), nullable=False),

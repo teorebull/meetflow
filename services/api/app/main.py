@@ -1,7 +1,9 @@
 """FastAPI entry point for the MeetFlow local application."""
 
+import json
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,15 +11,24 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .api_schemas import (
+    CommitmentTimelineResponse,
+    EvidenceLinkResponse,
     MeetingImportRequest,
     MeetingImportResponse,
     MeetingListResponse,
     MeetingSummary,
     SegmentListResponse,
+    TimelineEventResponse,
 )
 from .db import Database, configured_database_url
+from .demo_seed import seed_project_alpha
 from .ingestion import ParseError, parse_transcript
-from .models import MeetingModel, SegmentModel, TranscriptModel
+from .models import (
+    CommitmentModel,
+    MeetingModel,
+    SegmentModel,
+    TranscriptModel,
+)
 from .persistence import import_transcript
 from .schemas import DemoMeetingResponse, Meeting, Segment, Workspace
 
@@ -37,18 +48,37 @@ def _meeting_summary(session: Session, meeting: MeetingModel) -> MeetingSummary:
     return MeetingSummary(
         id=meeting.id,
         title=meeting.title,
-        started_at=meeting.started_at,
+        started_at=_display_started_at(meeting),
         timezone=meeting.timezone,
         segment_count=int(segment_count or 0),
     )
 
 
-def create_app(database_url: str | None = None) -> FastAPI:
+def _display_started_at(meeting: MeetingModel) -> datetime:
+    """Restore the meeting-zone offset for SQLite's naive datetime values."""
+
+    if meeting.started_at.tzinfo is not None:
+        return meeting.started_at
+    try:
+        return meeting.started_at.replace(tzinfo=ZoneInfo(meeting.timezone))
+    except ZoneInfoNotFoundError:
+        return meeting.started_at
+
+
+def create_app(
+    database_url: str | None = None, *, seed_demo: bool | None = None
+) -> FastAPI:
     """Create an application, optionally using an isolated database URL."""
 
     app = FastAPI(title="MeetFlow API", version="0.1.0")
     app.state.database = Database(database_url or configured_database_url())
     app.state.database.create_schema()
+    if seed_demo is None:
+        seed_demo = database_url is None
+    if seed_demo:
+        with app.state.database.session_factory() as seed_session:
+            seed_project_alpha(seed_session)
+            seed_session.commit()
 
     app.add_middleware(
         CORSMiddleware,
@@ -148,6 +178,68 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 )
                 for segment in segments
             ],
+        )
+
+    @app.get(
+        "/api/v1/commitments/{commitment_id}/timeline",
+        response_model=CommitmentTimelineResponse,
+    )
+    def get_commitment_timeline(
+        commitment_id: str, session: Session = Depends(get_session)
+    ) -> CommitmentTimelineResponse:
+        commitment = session.get(CommitmentModel, commitment_id)
+        if commitment is None:
+            raise HTTPException(status_code=404, detail="Commitment not found")
+
+        event_responses: list[TimelineEventResponse] = []
+        for event in sorted(commitment.events, key=lambda item: item.sequence):
+            evidence_responses = [
+                EvidenceLinkResponse(
+                    id=evidence_link.id,
+                    segment_id=evidence_link.segment.id,
+                    meeting_id=event.meeting_id,
+                    speaker=(
+                        evidence_link.segment.speaker_person.display_name
+                        if evidence_link.segment.speaker_person is not None
+                        else "Unknown"
+                    ),
+                    raw_text=evidence_link.segment.raw_text,
+                    line_number=evidence_link.segment.line_number,
+                    timestamp_ms=evidence_link.segment.timestamp_ms,
+                    role=evidence_link.role,
+                    quoted_span=evidence_link.quoted_span,
+                )
+                for evidence_link in event.evidence_links
+            ]
+            event_responses.append(
+                TimelineEventResponse(
+                    id=event.id,
+                    event_type=event.event_type,
+                    meeting_id=event.meeting_id,
+                    actor_id=event.actor_id,
+                    actor_name=event.actor.display_name if event.actor else None,
+                    old_value=json.loads(event.old_json),
+                    new_value=json.loads(event.new_json),
+                    reason_status=event.reason_status,
+                    reason_text=event.reason_text,
+                    review_state=event.review_state,
+                    sequence=event.sequence,
+                    evidence=evidence_responses,
+                )
+            )
+
+        return CommitmentTimelineResponse(
+            commitment_id=commitment.id,
+            topic_id=commitment.topic_id,
+            topic_label=commitment.topic.label,
+            action=commitment.action,
+            current_owner_id=commitment.current_owner_person_id,
+            current_owner_name=(
+                commitment.owner.display_name if commitment.owner else None
+            ),
+            current_due_date=commitment.current_due_date,
+            current_status=commitment.current_status,
+            events=event_responses,
         )
 
     return app
