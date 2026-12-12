@@ -1,6 +1,6 @@
 # MeetFlow - The Memory of Your Team's Decisions
 
-**Status:** product and engineering planning pack; no application code has been implemented yet.  
+**Status:** Task 1 foundation implemented; later product milestones remain unimplemented.  
 **Planning baseline:** 11 December 2026.  
 **Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
 
@@ -85,3 +85,37 @@ meetflow/
 > I built a local-first agentic meeting-intelligence product that transforms transcripts into a versioned, evidence-linked record of project commitments and decisions. It resolves cross-meeting changes, answers historical questions with traceable sources, and gates ambiguous or external actions behind human review. I evaluated extraction, entity resolution, change attribution, and citation grounding against synthetic gold-standard meeting histories.
 
 Only claim features from this statement after implementing and verifying them.
+
+## Task 1 local setup
+
+The foundation is an offline FastAPI and React demo. It returns one synthetic
+Project Alpha meeting from memory; it does not yet import files or persist data.
+
+### Backend
+
+```bash
+cd services/api
+uv venv .venv
+uv pip install --python .venv/bin/python -e '.[dev]'
+pytest -q
+ruff check .
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
+
+The API is available at `http://localhost:8000`, with the demo response at
+`http://localhost:8000/api/v1/demo/meeting`.
+
+### Frontend
+
+In another terminal:
+
+```bash
+cd apps/web
+npm install
+npm run typecheck
+npm run build
+npm run dev
+```
+
+Open `http://localhost:5173`. Vite proxies `/api` requests to the local
+backend. No model API key or network inference is required.

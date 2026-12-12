@@ -1,0 +1,43 @@
+"""Schemas for the Task 1 demo API."""
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict
+
+
+class Segment(BaseModel):
+    """An immutable-looking transcript segment for the demo response."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    speaker: str
+    raw_text: str
+
+
+class Meeting(BaseModel):
+    """Meeting metadata and its source segments."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    title: str
+    started_at: datetime
+    timezone: str
+    segments: tuple[Segment, ...]
+
+
+class Workspace(BaseModel):
+    """The local workspace containing the demo meeting."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    name: str
+
+
+class DemoMeetingResponse(BaseModel):
+    """Response returned by the foundation demo endpoint."""
+
+    workspace: Workspace
+    meeting: Meeting
