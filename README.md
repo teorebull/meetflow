@@ -1,6 +1,6 @@
 # MeetFlow - The Memory of Your Team's Decisions
 
-**Status:** Task 1 foundation implemented; later product milestones remain unimplemented.  
+**Status:** Tasks 1-3 implemented; later product milestones remain unimplemented.
 **Planning baseline:** 11 December 2026.  
 **Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
 
@@ -88,8 +88,9 @@ Only claim features from this statement after implementing and verifying them.
 
 ## Task 1 local setup
 
-The foundation is an offline FastAPI and React demo. It returns one synthetic
-Project Alpha meeting from memory; it does not yet import files or persist data.
+The current app is an offline FastAPI and React demo. It imports synthetic text
+meetings into a local SQLite database and exposes their source segments. It does
+not yet implement commitments, timelines, or Q&A.
 
 ### Backend
 
@@ -97,13 +98,23 @@ Project Alpha meeting from memory; it does not yet import files or persist data.
 cd services/api
 uv venv .venv
 uv pip install --python .venv/bin/python -e '.[dev]'
+MEETFLOW_DATABASE_URL=sqlite:///./data/meetflow.db .venv/bin/alembic upgrade head
 pytest -q
 ruff check .
 .venv/bin/uvicorn app.main:app --reload --port 8000
 ```
 
 The API is available at `http://localhost:8000`, with the demo response at
-`http://localhost:8000/api/v1/demo/meeting`.
+`http://localhost:8000/api/v1/demo/meeting`. Persistent transcript routes are:
+
+```text
+POST /api/v1/workspaces/{workspace_id}/meetings
+GET  /api/v1/workspaces/{workspace_id}/meetings
+GET  /api/v1/meetings/{meeting_id}/segments
+```
+
+The app also ensures the current schema exists when it starts; the Alembic
+command above records the explicit migration state for a database.
 
 ### Frontend
 

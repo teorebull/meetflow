@@ -7,6 +7,6 @@ __pycache__/
 node_modules/
 dist/
 .env
-data/*.db
+*.db
 coverage/
 *.tsbuildinfo

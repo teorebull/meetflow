@@ -1,4 +1,4 @@
-"""Schemas for the Task 1 demo API."""
+"""Schemas for the MeetFlow API and source evidence responses."""
 
 from datetime import datetime
 
