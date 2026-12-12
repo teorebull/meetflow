@@ -1,0 +1,4 @@
+[00:00] Andreu: Authentication is deployed, so the QA team can now test pagination end to end.
+[00:45] Anna: I still plan to finish pagination on Thursday, December 10.
+[01:20] Marc: We haven't changed the release decision yet. Let's verify QA tomorrow.
+[02:00] Anna: I will update the project board after the tests.

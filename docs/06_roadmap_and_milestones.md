@@ -2,7 +2,7 @@
 
 The project is intentionally ordered around **cross-meeting reasoning**, not around recording audio. Each milestone should deliver something visible and testable.
 
-## Milestone 0 - Local foundation
+## Milestone 0 - Local foundation - Done
 
 - Git repo, root docs, AGENTS.md, Python and React scaffolds, tests, type checks, CI basic workflow.
 - `Workspace`, `Meeting`, `Transcript`, `Segment` schemas and fixture parser.
@@ -10,7 +10,7 @@ The project is intentionally ordered around **cross-meeting reasoning**, not aro
 
 **Definition of done:** local backend/frontend start, tests pass, source text/metadata can be inspected. No paid API.
 
-## Milestone 1 - Deterministic historical record
+## Milestone 1 - Deterministic historical record - Done
 
 - Add Person, Topic, Commitment, CommitmentEvent and EvidenceLink tables.
 - Import the Project Alpha fixture with manually annotated gold events.
@@ -18,6 +18,12 @@ The project is intentionally ordered around **cross-meeting reasoning**, not aro
 - Implement idempotent import and current-state projection.
 
 **Definition of done:** importing four meetings yields one coherent, chronological pagination history. Reimport duplicates nothing.
+
+**Implemented (Task 6):** four Project Alpha transcripts; six accepted source-linked
+pagination events; due-date replay/projection (December 4 -> December 10);
+repeat import/restart safety; timeline evidence navigation for every meeting.
+This is manually curated gold history, not AI extraction. Verified test results
+are tracked in CI; Milestone 2 remains unimplemented.
 
 ## Milestone 2 - Reviewable AI extraction
 

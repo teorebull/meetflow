@@ -1,0 +1,4 @@
+[00:00] Marc: Anna, is API pagination complete?
+[00:37] Anna: No. Because authentication is still blocked, I'll move my pagination deadline to Thursday, December 10.
+[01:20] Andreu: I'm fixing the final authentication issue today.
+[02:15] Marc: Understood. We will use December 10 as the revised pagination target.

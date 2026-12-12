@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 
-import { askQuestion, fetchDemoMeeting, fetchPaginationTimeline } from "./api";
+import { askQuestion, fetchDemoMeeting, fetchPaginationTimeline, fetchWorkspaceMeetings } from "./api";
 import type {
   CommitmentTimeline,
   DemoMeetingResponse,
+  MeetingSummary,
   QuestionResponse,
 } from "./types";
 
@@ -11,6 +12,7 @@ import "./styles.css";
 
 export function App() {
   const [data, setData] = useState<DemoMeetingResponse | null>(null);
+  const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
   const [timeline, setTimeline] = useState<CommitmentTimeline | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [question, setQuestion] = useState("What did Anna originally promise?");
@@ -23,7 +25,9 @@ export function App() {
       .then(([meeting, commitmentTimeline]) => {
         setData(meeting);
         setTimeline(commitmentTimeline);
+        return fetchWorkspaceMeetings(meeting.workspace.id);
       })
+      .then((meetingList) => setMeetings(meetingList.meetings))
       .catch((reason: unknown) => {
         setError(
           reason instanceof Error ? reason.message : "Unable to load MeetFlow demo",
@@ -54,16 +58,17 @@ export function App() {
   }
 
   const { meeting } = data;
-  const selectedSegment = selectedSegmentId
+  const selectedDemoSegment = selectedSegmentId
     ? meeting.segments.find((segment) => segment.id === selectedSegmentId)
     : null;
   const selectedTimelineEvidence = timeline.events
     .flatMap((event) => event.evidence)
     .find((evidence) => evidence.segment_id === selectedSegmentId);
+  const selectedSegment = selectedTimelineEvidence ?? selectedDemoSegment;
   return (
     <main className="page">
       <header>
-        <p className="eyebrow">MeetFlow foundation</p>
+        <p className="eyebrow">MeetFlow · Milestone 1 complete</p>
         <h1>{data.workspace.name}</h1>
         <p className="intro">A source-first view of the synthetic meeting record.</p>
       </header>
@@ -107,6 +112,18 @@ export function App() {
             ))}
           </div>
         )}
+      </section>
+
+      <section className="card" aria-labelledby="meeting-list-title">
+        <p className="eyebrow">Project Alpha source meetings</p>
+        <h2 id="meeting-list-title">{meetings.length} imported meetings</h2>
+        <ol>
+          {meetings.map((item) => (
+            <li key={item.id}>
+              <strong>{item.title}</strong> · {item.id} · {item.segment_count} segments
+            </li>
+          ))}
+        </ol>
       </section>
 
       <section className="card" aria-labelledby="meeting-title">

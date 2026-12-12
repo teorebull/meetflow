@@ -1,6 +1,6 @@
 # MeetFlow - The Memory of Your Team's Decisions
 
-**Status:** Tasks 1-5 implemented; later product milestones remain unimplemented.
+**Status:** Tasks 1-6 implemented. **Milestone 1 - Done** (deterministic historical record); Milestones 2-7 remain planned.
 **Planning baseline:** 11 December 2026.  
 **Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
 
@@ -86,12 +86,12 @@ meetflow/
 
 Only claim features from this statement after implementing and verifying them.
 
-## Task 1 local setup
+## Local setup (Tasks 1-6)
 
-The current app is an offline FastAPI and React demo. It imports synthetic text
-meetings into a local SQLite database, exposes their source segments, and shows
-the first curated commitment timeline with exact evidence links, and supports one
-deterministic evidence-backed question. AI extraction is not yet implemented.
+The current app is an offline FastAPI and React demo. It imports four synthetic text meetings into a local SQLite database, exposes
+source segments, and replays six accepted events into an evidence-linked
+pagination timeline. The current due date is December 10; the original
+December 4 deadline remains preserved. One deterministic question is supported. AI extraction is not yet implemented.
 
 ### Backend
 
@@ -119,10 +119,11 @@ POST /api/v1/workspaces/{workspace_id}/questions
 The app also ensures the current schema exists when it starts; the Alembic
 command above records the explicit migration state for a database.
 
-The default demo seeds the curated Project Alpha API pagination timeline. The
-frontend displays the original commitment and authentication dependency event;
-selecting an evidence button opens the exact cited transcript segment. The Ask
-MeetFlow form supports “What did Anna originally promise?” and abstains with
+The default demo seeds all four Project Alpha meetings and an idempotent
+six-event history: original promise, dependency report, progress report,
+explicit deadline revision, dependency clearance and deadline reaffirmation.
+The frontend lists the four imported meetings and resolves evidence links
+from every timeline meeting, not just M1. The Ask MeetFlow form supports “What did Anna originally promise?” and abstains with
 `insufficient_evidence` for unsupported questions.
 
 ### Frontend

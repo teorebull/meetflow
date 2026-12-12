@@ -1,6 +1,7 @@
 import type {
   CommitmentTimeline,
   DemoMeetingResponse,
+  MeetingListResponse,
   QuestionResponse,
 } from "./types";
 
@@ -10,6 +11,16 @@ export async function fetchDemoMeeting(): Promise<DemoMeetingResponse> {
     throw new Error(`Unable to load demo meeting (${response.status})`);
   }
   return (await response.json()) as DemoMeetingResponse;
+}
+
+export async function fetchWorkspaceMeetings(
+  workspaceId: string,
+): Promise<MeetingListResponse> {
+  const response = await fetch(`/api/v1/workspaces/${workspaceId}/meetings`);
+  if (!response.ok) {
+    throw new Error(`Unable to load meetings (${response.status})`);
+  }
+  return (await response.json()) as MeetingListResponse;
 }
 
 export async function fetchPaginationTimeline(): Promise<CommitmentTimeline> {

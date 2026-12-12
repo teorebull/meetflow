@@ -73,3 +73,15 @@ export type QuestionResponse = {
   limitations: string[];
   query_trace_id: string;
 };
+
+export type MeetingSummary = {
+  id: string;
+  title: string;
+  started_at: string;
+  timezone: string;
+  segment_count: number;
+};
+
+export type MeetingListResponse = {
+  meetings: MeetingSummary[];
+};
