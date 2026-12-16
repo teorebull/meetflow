@@ -175,3 +175,96 @@ class EvidenceLinkModel(Base):
 
     event: Mapped[CommitmentEventModel] = relationship(back_populates="evidence_links")
     segment: Mapped[SegmentModel] = relationship()
+
+
+class ExtractionRunModel(Base):
+    __tablename__ = "extraction_runs"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    prompt_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    proposals: Mapped[list["ExtractionProposalModel"]] = relationship(
+        back_populates="run", cascade="all, delete-orphan"
+    )
+
+
+class ExtractionProposalModel(Base):
+    __tablename__ = "extraction_proposals"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("extraction_runs.id"), nullable=False, index=True
+    )
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(50), nullable=False)
+    actor_alias: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    topic_label: Mapped[str] = mapped_column(String(255), nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    due_date: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    due_date_is_explicit: Mapped[bool] = mapped_column(nullable=False)
+    reason_status: Mapped[str] = mapped_column(String(50), nullable=False)
+    reason_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proposed_update_of: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    model_confidence: Mapped[float | None] = mapped_column(nullable=True)
+    review_state: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    original_json: Mapped[str] = mapped_column(Text, nullable=False)
+    current_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    run: Mapped[ExtractionRunModel] = relationship(back_populates="proposals")
+    evidence_links: Mapped[list["ProposalEvidenceLinkModel"]] = relationship(
+        back_populates="proposal", cascade="all, delete-orphan"
+    )
+    review_actions: Mapped[list["ReviewActionModel"]] = relationship(
+        back_populates="proposal", cascade="all, delete-orphan"
+    )
+
+
+class ProposalEvidenceLinkModel(Base):
+    __tablename__ = "proposal_evidence_links"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    proposal_id: Mapped[str] = mapped_column(
+        ForeignKey("extraction_proposals.id"), nullable=False, index=True
+    )
+    segment_id: Mapped[str] = mapped_column(
+        ForeignKey("segments.id"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(50), nullable=False)
+    quoted_span: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    proposal: Mapped[ExtractionProposalModel] = relationship(
+        back_populates="evidence_links"
+    )
+    segment: Mapped[SegmentModel] = relationship()
+
+
+class ReviewActionModel(Base):
+    __tablename__ = "review_actions"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    proposal_id: Mapped[str] = mapped_column(
+        ForeignKey("extraction_proposals.id"), nullable=False, index=True
+    )
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    action: Mapped[str] = mapped_column(String(50), nullable=False)
+    previous_state: Mapped[str] = mapped_column(String(50), nullable=False)
+    new_state: Mapped[str] = mapped_column(String(50), nullable=False)
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    proposal: Mapped[ExtractionProposalModel] = relationship(
+        back_populates="review_actions"
+    )

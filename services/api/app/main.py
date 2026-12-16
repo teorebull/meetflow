@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -13,27 +13,46 @@ from sqlalchemy.orm import Session
 from .api_schemas import (
     CommitmentTimelineResponse,
     EvidenceLinkResponse,
+    EvidenceSegmentResponse,
+    ExtractionProposalListResponse,
+    ExtractionProposalResponse,
     MeetingImportRequest,
     MeetingImportResponse,
     MeetingListResponse,
     MeetingSummary,
+    PersonTimelineResponse,
+    ProposalEvidenceResponse,
+    ProposalReviewRequest,
+    ProposalReviewResponse,
     QuestionRequest,
     QuestionResponse,
     SegmentListResponse,
+    SegmentSearchResponse,
+    SegmentSearchResult,
     TimelineEventResponse,
+    TopicTimelineResponse,
 )
 from .db import Database, configured_database_url
-from .demo_seed import seed_project_alpha
+from .demo_seed import seed_fixture_extraction, seed_project_alpha
+from .evidence import citations_are_accessible, resolve_segment
+from .extraction import ExtractionCandidate, ExtractionValidationError
+from .extraction_persistence import review_proposal
 from .ingestion import ParseError, parse_transcript
+from .matching import analyze_proposal
 from .models import (
+    CommitmentEventModel,
     CommitmentModel,
+    ExtractionProposalModel,
     MeetingModel,
+    PersonModel,
     SegmentModel,
+    TopicModel,
     TranscriptModel,
 )
 from .persistence import import_transcript
 from .questions import answer_question
 from .schemas import DemoMeetingResponse, Meeting, Segment, Workspace
+from .search import search_segments
 
 
 def get_session(request: Request):
@@ -81,6 +100,7 @@ def create_app(
     if seed_demo:
         with app.state.database.session_factory() as seed_session:
             seed_project_alpha(seed_session)
+            seed_fixture_extraction(seed_session)
             seed_session.commit()
 
     app.add_middleware(
@@ -184,6 +204,42 @@ def create_app(
         )
 
     @app.get(
+        "/api/v1/workspaces/{workspace_id}/search/segments",
+        response_model=SegmentSearchResponse,
+    )
+    def search_transcript_segments(
+        workspace_id: str,
+        q: str = Query(min_length=1),
+        limit: int = Query(default=20, ge=1, le=100),
+        session: Session = Depends(get_session),
+    ) -> SegmentSearchResponse:
+        return SegmentSearchResponse(
+            query=q,
+            results=[
+                SegmentSearchResult.model_validate(result)
+                for result in search_segments(
+                    session, workspace_id=workspace_id, query=q, limit=limit
+                )
+            ],
+        )
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/evidence/{segment_id}",
+        response_model=EvidenceSegmentResponse,
+    )
+    def resolve_evidence_segment(
+        workspace_id: str,
+        segment_id: str,
+        session: Session = Depends(get_session),
+    ) -> EvidenceSegmentResponse:
+        evidence = resolve_segment(
+            session, workspace_id=workspace_id, segment_id=segment_id
+        )
+        if evidence is None:
+            raise HTTPException(status_code=404, detail="Evidence segment not found")
+        return EvidenceSegmentResponse.model_validate(evidence)
+
+    @app.get(
         "/api/v1/commitments/{commitment_id}/timeline",
         response_model=CommitmentTimelineResponse,
     )
@@ -194,55 +250,61 @@ def create_app(
         if commitment is None:
             raise HTTPException(status_code=404, detail="Commitment not found")
 
-        event_responses: list[TimelineEventResponse] = []
-        for event in sorted(commitment.events, key=lambda item: item.sequence):
-            evidence_responses = [
-                EvidenceLinkResponse(
-                    id=evidence_link.id,
-                    segment_id=evidence_link.segment.id,
-                    meeting_id=event.meeting_id,
-                    speaker=(
-                        evidence_link.segment.speaker_person.display_name
-                        if evidence_link.segment.speaker_person is not None
-                        else "Unknown"
-                    ),
-                    raw_text=evidence_link.segment.raw_text,
-                    line_number=evidence_link.segment.line_number,
-                    timestamp_ms=evidence_link.segment.timestamp_ms,
-                    role=evidence_link.role,
-                    quoted_span=evidence_link.quoted_span,
-                )
-                for evidence_link in event.evidence_links
-            ]
-            event_responses.append(
-                TimelineEventResponse(
-                    id=event.id,
-                    event_type=event.event_type,
-                    meeting_id=event.meeting_id,
-                    actor_id=event.actor_id,
-                    actor_name=event.actor.display_name if event.actor else None,
-                    old_value=json.loads(event.old_json),
-                    new_value=json.loads(event.new_json),
-                    reason_status=event.reason_status,
-                    reason_text=event.reason_text,
-                    review_state=event.review_state,
-                    sequence=event.sequence,
-                    evidence=evidence_responses,
-                )
-            )
+        return _commitment_timeline_response(commitment)
 
-        return CommitmentTimelineResponse(
-            commitment_id=commitment.id,
-            topic_id=commitment.topic_id,
-            topic_label=commitment.topic.label,
-            action=commitment.action,
-            current_owner_id=commitment.current_owner_person_id,
-            current_owner_name=(
-                commitment.owner.display_name if commitment.owner else None
-            ),
-            current_due_date=commitment.current_due_date,
-            current_status=commitment.current_status,
-            events=event_responses,
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/people/{person_id}/timeline",
+        response_model=PersonTimelineResponse,
+    )
+    def get_person_timeline(
+        workspace_id: str,
+        person_id: str,
+        session: Session = Depends(get_session),
+    ) -> PersonTimelineResponse:
+        person = session.get(PersonModel, person_id)
+        if person is None or person.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Person not found")
+        events = session.scalars(
+            select(CommitmentEventModel)
+            .join(CommitmentModel)
+            .where(
+                CommitmentModel.workspace_id == workspace_id,
+                CommitmentEventModel.review_state == "accepted",
+                (CommitmentEventModel.actor_id == person_id)
+                | (CommitmentModel.current_owner_person_id == person_id),
+            )
+            .order_by(CommitmentEventModel.sequence, CommitmentEventModel.id)
+        ).all()
+        return PersonTimelineResponse(
+            person_id=person.id,
+            person_name=person.display_name,
+            events=[_timeline_event_response(event) for event in events],
+        )
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/topics/{topic_id}/timeline",
+        response_model=TopicTimelineResponse,
+    )
+    def get_topic_timeline(
+        workspace_id: str,
+        topic_id: str,
+        session: Session = Depends(get_session),
+    ) -> TopicTimelineResponse:
+        topic = session.get(TopicModel, topic_id)
+        if topic is None or topic.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Topic not found")
+        commitments = session.scalars(
+            select(CommitmentModel)
+            .where(
+                CommitmentModel.workspace_id == workspace_id,
+                CommitmentModel.topic_id == topic_id,
+            )
+            .order_by(CommitmentModel.id)
+        ).all()
+        return TopicTimelineResponse(
+            topic_id=topic.id,
+            topic_label=topic.label,
+            commitments=[_commitment_timeline_response(item) for item in commitments],
         )
 
     @app.post(
@@ -254,11 +316,184 @@ def create_app(
         payload: QuestionRequest,
         session: Session = Depends(get_session),
     ) -> QuestionResponse:
-        return answer_question(
+        answer = answer_question(
             session, workspace_id=workspace_id, question=payload.question
         )
+        if answer.answer_status == "supported" and not all(
+            citations_are_accessible(
+                session,
+                workspace_id=workspace_id,
+                segment_ids=sentence.evidence_segment_ids,
+            )
+            for sentence in answer.sentences
+        ):
+            return QuestionResponse(
+                answer_status="insufficient_evidence",
+                question=payload.question,
+                sentences=[],
+                limitations=["One or more answer citations could not be resolved."],
+                query_trace_id=answer.query_trace_id,
+            )
+        return answer
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/proposals",
+        response_model=ExtractionProposalListResponse,
+    )
+    def list_proposals(
+        workspace_id: str,
+        include_resolved: bool = False,
+        session: Session = Depends(get_session),
+    ) -> ExtractionProposalListResponse:
+        query = select(ExtractionProposalModel).where(
+            ExtractionProposalModel.workspace_id == workspace_id
+        )
+        if not include_resolved:
+            query = query.where(
+                ExtractionProposalModel.review_state.in_(["proposed", "needs_review"])
+            )
+        proposals = session.scalars(
+            query.order_by(ExtractionProposalModel.created_at)
+        ).all()
+        return ExtractionProposalListResponse(
+            proposals=[_proposal_response(session, proposal) for proposal in proposals]
+        )
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/proposals/{proposal_id}/review",
+        response_model=ProposalReviewResponse,
+    )
+    def review_extraction_proposal(
+        workspace_id: str,
+        proposal_id: str,
+        payload: ProposalReviewRequest,
+        session: Session = Depends(get_session),
+    ) -> ProposalReviewResponse:
+        proposal = session.get(ExtractionProposalModel, proposal_id)
+        if proposal is None or proposal.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        try:
+            candidate = (
+                ExtractionCandidate.model_validate(payload.candidate)
+                if payload.action == "edit"
+                else None
+            )
+            reviewed = review_proposal(
+                session,
+                proposal_id=proposal_id,
+                action=payload.action,
+                actor=payload.actor,
+                edited_candidate=candidate,
+            )
+            session.commit()
+        except (ValueError, ExtractionValidationError) as error:
+            session.rollback()
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return ProposalReviewResponse(proposal=_proposal_response(session, reviewed))
 
     return app
+
+
+def _proposal_response(
+    session: Session, proposal: ExtractionProposalModel
+) -> ExtractionProposalResponse:
+    """Convert a proposal row into an evidence-linked review response."""
+
+    current = ExtractionCandidate.model_validate(json.loads(proposal.current_json))
+    return ExtractionProposalResponse(
+        id=proposal.id,
+        run_id=proposal.run_id,
+        kind=current.kind,
+        actor_alias=current.actor_alias,
+        topic_label=current.topic_label,
+        action=current.action,
+        due_date=current.due_date,
+        due_date_is_explicit=current.due_date_is_explicit,
+        source_segment_ids=list(current.source_segment_ids),
+        reason_status=current.reason_status,
+        reason_text=current.reason_text,
+        proposed_update_of=current.proposed_update_of,
+        model_confidence=current.model_confidence,
+        review_state=proposal.review_state,
+        provider=proposal.run.provider,
+        model=proposal.run.model,
+        prompt_version=proposal.run.prompt_version,
+        analysis=analyze_proposal(session, proposal).model_dump(),
+        evidence=[
+            ProposalEvidenceResponse(
+                id=link.id,
+                segment_id=link.segment_id,
+                meeting_id=link.segment.transcript.meeting_id,
+                speaker=(
+                    link.segment.speaker_person.display_name
+                    if link.segment.speaker_person
+                    else "Unknown"
+                ),
+                raw_text=link.segment.raw_text,
+                line_number=link.segment.line_number,
+                timestamp_ms=link.segment.timestamp_ms,
+                role=link.role,
+                quoted_span=link.quoted_span,
+            )
+            for link in proposal.evidence_links
+        ],
+    )
+
+
+def _timeline_event_response(event: CommitmentEventModel) -> TimelineEventResponse:
+    return TimelineEventResponse(
+        id=event.id,
+        event_type=event.event_type,
+        meeting_id=event.meeting_id,
+        actor_id=event.actor_id,
+        actor_name=event.actor.display_name if event.actor else None,
+        old_value=json.loads(event.old_json),
+        new_value=json.loads(event.new_json),
+        reason_status=event.reason_status,
+        reason_text=event.reason_text,
+        review_state=event.review_state,
+        sequence=event.sequence,
+        evidence=[
+            EvidenceLinkResponse(
+                id=evidence_link.id,
+                segment_id=evidence_link.segment.id,
+                meeting_id=event.meeting_id,
+                speaker=(
+                    evidence_link.segment.speaker_person.display_name
+                    if evidence_link.segment.speaker_person is not None
+                    else "Unknown"
+                ),
+                raw_text=evidence_link.segment.raw_text,
+                line_number=evidence_link.segment.line_number,
+                timestamp_ms=evidence_link.segment.timestamp_ms,
+                role=evidence_link.role,
+                quoted_span=evidence_link.quoted_span,
+            )
+            for evidence_link in event.evidence_links
+        ],
+    )
+
+
+def _commitment_timeline_response(
+    commitment: CommitmentModel,
+) -> CommitmentTimelineResponse:
+    return CommitmentTimelineResponse(
+        commitment_id=commitment.id,
+        topic_id=commitment.topic_id,
+        topic_label=commitment.topic.label,
+        action=commitment.action,
+        current_owner_id=commitment.current_owner_person_id,
+        current_owner_name=(
+            commitment.owner.display_name if commitment.owner else None
+        ),
+        current_due_date=commitment.current_due_date,
+        current_status=commitment.current_status,
+        events=[
+            _timeline_event_response(event)
+            for event in sorted(commitment.events, key=lambda item: item.sequence)
+            if event.review_state == "accepted"
+        ],
+    )
 
 
 def build_demo_response() -> DemoMeetingResponse:

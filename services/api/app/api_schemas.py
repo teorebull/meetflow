@@ -1,6 +1,6 @@
 """Request and response schemas for persistence API routes."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,6 +39,25 @@ class MeetingListResponse(BaseModel):
 class SegmentListResponse(BaseModel):
     meeting_id: str
     segments: list[Segment]
+
+
+class SegmentSearchResult(BaseModel):
+    segment_id: str
+    meeting_id: str
+    meeting_title: str
+    speaker: str
+    raw_text: str
+    line_number: int
+    timestamp_ms: int
+
+
+class SegmentSearchResponse(BaseModel):
+    query: str
+    results: list[SegmentSearchResult]
+
+
+class EvidenceSegmentResponse(SegmentSearchResult):
+    pass
 
 
 class EvidenceLinkResponse(BaseModel):
@@ -80,6 +99,18 @@ class CommitmentTimelineResponse(BaseModel):
     events: list[TimelineEventResponse]
 
 
+class PersonTimelineResponse(BaseModel):
+    person_id: str
+    person_name: str
+    events: list[TimelineEventResponse]
+
+
+class TopicTimelineResponse(BaseModel):
+    topic_id: str
+    topic_label: str
+    commitments: list[CommitmentTimelineResponse]
+
+
 class QuestionRequest(BaseModel):
     question: str = Field(min_length=1)
 
@@ -95,3 +126,82 @@ class QuestionResponse(BaseModel):
     sentences: list[AnswerSentence]
     limitations: list[str]
     query_trace_id: str
+
+
+class ProposalEvidenceResponse(BaseModel):
+    id: str
+    segment_id: str
+    meeting_id: str
+    speaker: str
+    raw_text: str
+    line_number: int
+    timestamp_ms: int
+    role: str
+    quoted_span: str | None
+
+
+class ExtractionProposalResponse(BaseModel):
+    id: str
+    run_id: str
+    kind: str
+    actor_alias: str | None
+    topic_label: str
+    action: str
+    due_date: date | None
+    due_date_is_explicit: bool
+    source_segment_ids: list[str]
+    reason_status: str
+    reason_text: str | None
+    proposed_update_of: str | None
+    model_confidence: float | None
+    review_state: str
+    provider: str
+    model: str | None
+    prompt_version: str
+    evidence: list[ProposalEvidenceResponse]
+    analysis: "ProposalAnalysisResponse"
+
+
+class ExtractionProposalListResponse(BaseModel):
+    proposals: list[ExtractionProposalResponse]
+
+
+class ProposalReviewRequest(BaseModel):
+    action: Literal["accept", "reject", "edit"]
+    actor: str = Field(min_length=1)
+    candidate: dict[str, object] | None = None
+
+
+class ProposalReviewResponse(BaseModel):
+    proposal: ExtractionProposalResponse
+
+
+class EntityMatchResponse(BaseModel):
+    status: Literal["exact", "suggested", "ambiguous", "unmatched"]
+    entity_id: str | None
+    label: str | None
+    reason: str
+
+
+class ChangeSuggestionResponse(BaseModel):
+    change_type: Literal[
+        "new_commitment",
+        "due_date_changed",
+        "owner_changed",
+        "status_changed",
+        "reversal",
+        "dependency",
+        "no_change",
+    ]
+    target_id: str | None
+    old_value: dict[str, object]
+    new_value: dict[str, object]
+    reason_status: Literal["explicit", "inferred_unconfirmed", "unknown"]
+    explanation: str
+
+
+class ProposalAnalysisResponse(BaseModel):
+    actor: EntityMatchResponse
+    topic: EntityMatchResponse
+    commitment: EntityMatchResponse
+    changes: list[ChangeSuggestionResponse]

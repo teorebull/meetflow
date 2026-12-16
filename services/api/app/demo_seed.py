@@ -7,6 +7,8 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from .commitment_state import refresh_commitment_projection
+from .extraction import FixtureExtractionProvider
+from .extraction_persistence import create_extraction_run
 from .ingestion import parse_transcript
 from .models import (
     CommitmentEventModel,
@@ -245,3 +247,17 @@ def seed_project_alpha(session: Session) -> None:
         _event(session, commitment_id=commitment.id, **record)
 
     refresh_commitment_projection(session, commitment)
+
+
+def seed_fixture_extraction(session: Session) -> None:
+    """Create the deterministic proposal set once for the demo workspace."""
+
+    create_extraction_run(
+        session,
+        workspace_id="project-alpha",
+        provider=FixtureExtractionProvider(),
+        run_id="run-project-alpha-fixture-v1",
+        provider_name="fixture",
+        model=None,
+        prompt_version="fixture-gold-v1",
+    )

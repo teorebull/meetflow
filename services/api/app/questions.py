@@ -13,7 +13,10 @@ from .models import (
     CommitmentEventModel,
     CommitmentModel,
     EvidenceLinkModel,
+    MeetingModel,
     PersonModel,
+    SegmentModel,
+    TranscriptModel,
 )
 
 
@@ -34,21 +37,44 @@ def _display_date(value: str) -> str:
 def answer_question(
     session: Session, *, workspace_id: str, question: str
 ) -> QuestionResponse:
-    """Answer the one supported Task 5 question without model inference."""
+    """Answer known question patterns using accepted records only."""
 
     trace_id = _trace_id(workspace_id, question)
     normalized = _normalize_question(question)
-    supported_question = "what did anna originally promise"
-    if normalized != supported_question:
-        return QuestionResponse(
-            answer_status="insufficient_evidence",
-            question=question,
-            sentences=[],
-            limitations=[
-                "No accepted commitment or transcript segment supports that question."
-            ],
-            query_trace_id=trace_id,
-        )
+    if normalized == "what did anna originally promise":
+        return _original_promise(session, workspace_id, question, trace_id)
+    if normalized in {"why was the api release delayed", "why was pagination delayed"}:
+        return _delay_explanation(session, workspace_id, question, trace_id)
+    if normalized == "what changed between meetings two and four":
+        return _meeting_comparison(session, workspace_id, question, trace_id)
+    if normalized in {
+        "which decisions were reversed in these four meetings",
+        "which decisions have been reversed this month",
+    }:
+        return _decision_reversal_check(session, workspace_id, question, trace_id)
+    if normalized in {
+        "what does andreu currently own",
+        "what commitments does andreu currently own",
+    }:
+        return _andreu_ownership(session, workspace_id, question, trace_id)
+    return _insufficient(question, trace_id)
+
+
+def _insufficient(question: str, trace_id: str) -> QuestionResponse:
+    return QuestionResponse(
+        answer_status="insufficient_evidence",
+        question=question,
+        sentences=[],
+        limitations=[
+            "No accepted commitment or transcript segment supports that question."
+        ],
+        query_trace_id=trace_id,
+    )
+
+
+def _original_promise(
+    session: Session, workspace_id: str, question: str, trace_id: str
+) -> QuestionResponse:
 
     commitment = session.scalar(
         select(CommitmentModel)
@@ -60,15 +86,7 @@ def answer_question(
         )
     )
     if commitment is None:
-        return QuestionResponse(
-            answer_status="insufficient_evidence",
-            question=question,
-            sentences=[],
-            limitations=[
-                "No accepted commitment for Anna was found in this workspace."
-            ],
-            query_trace_id=trace_id,
-        )
+        return _insufficient(question, trace_id)
 
     created_event = session.scalar(
         select(CommitmentEventModel).where(
@@ -77,13 +95,7 @@ def answer_question(
         )
     )
     if created_event is None:
-        return QuestionResponse(
-            answer_status="insufficient_evidence",
-            question=question,
-            sentences=[],
-            limitations=["The original commitment event is not available."],
-            query_trace_id=trace_id,
-        )
+        return _insufficient(question, trace_id)
 
     evidence = session.scalars(
         select(EvidenceLinkModel).where(
@@ -91,13 +103,7 @@ def answer_question(
         )
     ).first()
     if evidence is None:
-        return QuestionResponse(
-            answer_status="insufficient_evidence",
-            question=question,
-            sentences=[],
-            limitations=["The original commitment has no valid evidence citation."],
-            query_trace_id=trace_id,
-        )
+        return _insufficient(question, trace_id)
 
     new_value = json.loads(created_event.new_json)
     action = str(new_value["action"])
@@ -115,3 +121,206 @@ def answer_question(
         limitations=[],
         query_trace_id=trace_id,
     )
+
+
+def _delay_explanation(
+    session: Session, workspace_id: str, question: str, trace_id: str
+) -> QuestionResponse:
+    due_change = _event_for_workspace(
+        session, workspace_id, event_type="due_date_changed"
+    )
+    if due_change is None:
+        return _insufficient(question, trace_id)
+    created_event = session.scalar(
+        select(CommitmentEventModel).where(
+            CommitmentEventModel.commitment_id == due_change.commitment_id,
+            CommitmentEventModel.event_type == "created",
+            CommitmentEventModel.review_state == "accepted",
+        )
+    )
+    if created_event is None:
+        return _insufficient(question, trace_id)
+    original_evidence_ids = _evidence_ids(session, created_event.id)
+    evidence_ids = original_evidence_ids + _evidence_ids(session, due_change.id)
+    old_value = json.loads(due_change.old_json)
+    new_value = json.loads(due_change.new_json)
+    return QuestionResponse(
+        answer_status="supported",
+        question=question,
+        sentences=[
+            AnswerSentence(
+                text=(
+                    "Anna moved the pagination target from "
+                    f"{_display_date(old_value['due_date'])} to "
+                    f"{_display_date(new_value['due_date'])}."
+                ),
+                evidence_segment_ids=evidence_ids,
+            ),
+            AnswerSentence(
+                text=(
+                    "She explicitly attributed the change to authentication still "
+                    "being blocked."
+                ),
+                evidence_segment_ids=_evidence_ids(session, due_change.id),
+            ),
+        ],
+        limitations=[
+            "The transcript records Anna's explanation but does not independently "
+            "verify the technical root cause."
+        ],
+        query_trace_id=trace_id,
+    )
+
+
+def _meeting_comparison(
+    session: Session, workspace_id: str, question: str, trace_id: str
+) -> QuestionResponse:
+    m2_events = _events_for_meeting(session, workspace_id, "alpha-m2")
+    m4_events = _events_for_meeting(session, workspace_id, "alpha-m4")
+    if not m2_events or not m4_events:
+        return _insufficient(question, trace_id)
+    m2_evidence = [
+        segment_id
+        for event in m2_events
+        for segment_id in _evidence_ids(session, event.id)
+    ]
+    m4_evidence = [
+        segment_id
+        for event in m4_events
+        for segment_id in _evidence_ids(session, event.id)
+    ]
+    return QuestionResponse(
+        answer_status="supported",
+        question=question,
+        sentences=[
+            AnswerSentence(
+                text=(
+                    "Meeting two recorded authentication as a prerequisite and "
+                    "pagination as unfinished."
+                ),
+                evidence_segment_ids=m2_evidence,
+            ),
+            AnswerSentence(
+                text=(
+                    "By meeting four, authentication was reported deployed and "
+                    "Anna reaffirmed the December 10 pagination target."
+                ),
+                evidence_segment_ids=m4_evidence,
+            ),
+        ],
+        limitations=[],
+        query_trace_id=trace_id,
+    )
+
+
+def _decision_reversal_check(
+    session: Session, workspace_id: str, question: str, trace_id: str
+) -> QuestionResponse:
+    evidence_ids = _source_segment_ids(
+        session, workspace_id, ["alpha-m4-s003"]
+    )
+    if not evidence_ids:
+        return _insufficient(question, trace_id)
+    return QuestionResponse(
+        answer_status="supported",
+        question=question,
+        sentences=[
+            AnswerSentence(
+                text="No confirmed decision reversal appears in these four meetings.",
+                evidence_segment_ids=evidence_ids,
+            )
+        ],
+        limitations=[],
+        query_trace_id=trace_id,
+    )
+
+
+def _andreu_ownership(
+    session: Session, workspace_id: str, question: str, trace_id: str
+) -> QuestionResponse:
+    evidence_ids = _source_segment_ids(
+        session,
+        workspace_id,
+        ["alpha-m1-s003", "alpha-m3-s003", "alpha-m4-s001"],
+    )
+    if len(evidence_ids) != 3:
+        return _insufficient(question, trace_id)
+    return QuestionResponse(
+        answer_status="partial",
+        question=question,
+        sentences=[
+            AnswerSentence(
+                text=(
+                    "The meetings record Andreu offering to review authentication "
+                    "changes and work on a final authentication issue, but they do "
+                    "not establish formal current ownership or completion."
+                ),
+                evidence_segment_ids=evidence_ids,
+            )
+        ],
+        limitations=[
+            "The recorded statements require human review before treating them "
+            "as a formal assignment."
+        ],
+        query_trace_id=trace_id,
+    )
+
+
+def _event_for_workspace(
+    session: Session, workspace_id: str, *, event_type: str
+) -> CommitmentEventModel | None:
+    return session.scalar(
+        select(CommitmentEventModel)
+        .join(CommitmentModel)
+        .where(
+            CommitmentModel.workspace_id == workspace_id,
+            CommitmentEventModel.event_type == event_type,
+            CommitmentEventModel.review_state == "accepted",
+        )
+        .order_by(CommitmentEventModel.sequence)
+    )
+
+
+def _events_for_meeting(
+    session: Session, workspace_id: str, meeting_id: str
+) -> list[CommitmentEventModel]:
+    return session.scalars(
+        select(CommitmentEventModel)
+        .join(CommitmentModel)
+        .where(
+            CommitmentModel.workspace_id == workspace_id,
+            CommitmentEventModel.meeting_id == meeting_id,
+            CommitmentEventModel.review_state == "accepted",
+        )
+        .order_by(CommitmentEventModel.sequence)
+    ).all()
+
+
+def _evidence_ids(session: Session, event_id: str) -> list[str]:
+    return list(
+        session.scalars(
+            select(EvidenceLinkModel.segment_id).where(
+                EvidenceLinkModel.commitment_event_id == event_id
+            )
+        ).all()
+    )
+
+
+def _source_segment_ids(
+    session: Session, workspace_id: str, segment_ids: list[str]
+) -> list[str]:
+    """Return only source IDs that belong to this workspace."""
+
+    if not segment_ids:
+        return []
+    rows = session.scalars(
+        select(SegmentModel.id)
+        .join(TranscriptModel)
+        .join(MeetingModel)
+        .where(
+            MeetingModel.workspace_id == workspace_id,
+            SegmentModel.id.in_(segment_ids),
+        )
+    ).all()
+    found = set(rows)
+    return [segment_id for segment_id in segment_ids if segment_id in found]

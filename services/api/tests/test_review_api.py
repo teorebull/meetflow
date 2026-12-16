@@ -1,0 +1,129 @@
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.models import (
+    CommitmentEventModel,
+    ExtractionProposalModel,
+    ExtractionRunModel,
+    ReviewActionModel,
+)
+
+
+def test_review_queue_exposes_fixture_proposals_and_evidence(tmp_path: Path) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'review.db'}", seed_demo=True)
+    client = TestClient(app)
+
+    response = client.get("/api/v1/workspaces/project-alpha/proposals")
+
+    assert response.status_code == 200
+    proposals = response.json()["proposals"]
+    assert len(proposals) == 6
+    assert all(proposal["review_state"] == "proposed" for proposal in proposals)
+    assert proposals[0]["provider"] == "fixture"
+    assert proposals[0]["evidence"][0]["segment_id"] == "alpha-m1-s002"
+    assert proposals[0]["evidence"][0]["quoted_span"] in (
+        proposals[0]["evidence"][0]["raw_text"]
+    )
+    client.close()
+
+
+def test_accept_and_reject_are_audited_without_rewriting_timeline(
+    tmp_path: Path,
+) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'review.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposals = client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+        "proposals"
+    ]
+
+    accepted_id = proposals[0]["id"]
+    rejected_id = proposals[1]["id"]
+    accepted = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{accepted_id}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+    rejected = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{rejected_id}/review",
+        json={"action": "reject", "actor": "local-user"},
+    )
+
+    assert accepted.status_code == 200
+    assert accepted.json()["proposal"]["review_state"] == "accepted"
+    assert rejected.status_code == 200
+    assert rejected.json()["proposal"]["review_state"] == "rejected"
+    assert len(
+        client.get("/api/v1/workspaces/project-alpha/proposals").json()["proposals"]
+    ) == 4
+    timeline = client.get("/api/v1/commitments/c-api-pagination/timeline").json()
+    assert len(timeline["events"]) == 6
+    with app.state.database.session_factory() as session:
+        assert session.query(CommitmentEventModel).count() == 6
+        assert session.query(ReviewActionModel).count() == 2
+    client.close()
+
+
+def test_edit_preserves_original_payload_and_requires_re_review(tmp_path: Path) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'review.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposal = client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+        "proposals"
+    ][0]
+    edited = {
+        key: proposal[key]
+        for key in (
+            "kind",
+            "actor_alias",
+            "topic_label",
+            "action",
+            "due_date",
+            "due_date_is_explicit",
+            "source_segment_ids",
+            "reason_status",
+            "reason_text",
+            "proposed_update_of",
+            "model_confidence",
+            "review_state",
+        )
+    }
+    edited["action"] = "Finish API pagination"
+
+    response = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "edit", "actor": "local-user", "candidate": edited},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["proposal"]["action"] == "Finish API pagination"
+    assert response.json()["proposal"]["review_state"] == "needs_review"
+    with app.state.database.session_factory() as session:
+        row = session.get(ExtractionProposalModel, proposal["id"])
+        assert row is not None
+        assert '"action": "Implement API pagination"' in row.original_json
+        assert '"action": "Finish API pagination"' in row.current_json
+        assert session.query(ReviewActionModel).count() == 1
+    client.close()
+
+
+def test_fixture_extraction_seed_is_idempotent_across_restart(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'review.db'}"
+    first = create_app(url, seed_demo=True)
+    first_client = TestClient(first)
+    assert len(
+        first_client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+            "proposals"
+        ]
+    ) == 6
+    first_client.close()
+
+    second = create_app(url, seed_demo=True)
+    second_client = TestClient(second)
+    proposals = second_client.get(
+        "/api/v1/workspaces/project-alpha/proposals"
+    ).json()["proposals"]
+    assert len(proposals) == 6
+    with second.state.database.session_factory() as session:
+        assert session.query(ExtractionRunModel).count() == 1
+        assert session.query(ExtractionProposalModel).count() == 6
+    second_client.close()

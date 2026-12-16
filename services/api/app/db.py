@@ -39,6 +39,12 @@ class Database:
         """
 
         Base.metadata.create_all(self.engine)
+        if self.engine.dialect.name == "sqlite":
+            from .search import ensure_fts_index
+
+            with self.session_factory() as session:
+                ensure_fts_index(session)
+                session.commit()
 
     def session(self) -> Generator[Session, None, None]:
         """Yield a request-scoped SQLAlchemy session."""

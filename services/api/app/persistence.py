@@ -14,6 +14,7 @@ from .models import (
     TranscriptModel,
     WorkspaceModel,
 )
+from .search import rebuild_fts_index
 
 
 def _person_id(workspace_id: str, display_name: str) -> str:
@@ -99,4 +100,6 @@ def import_transcript(
             )
         )
 
+    session.flush()
+    rebuild_fts_index(session)
     return meeting, "created"
