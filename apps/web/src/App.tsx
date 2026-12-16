@@ -1,9 +1,17 @@
 import { useEffect, useState, type FormEvent } from "react";
 
-import { askQuestion, fetchDemoMeeting, fetchPaginationTimeline, fetchWorkspaceMeetings } from "./api";
+import {
+  askQuestion,
+  fetchDemoMeeting,
+  fetchPaginationTimeline,
+  fetchProposals,
+  fetchWorkspaceMeetings,
+  reviewProposal,
+} from "./api";
 import type {
   CommitmentTimeline,
   DemoMeetingResponse,
+  ExtractionProposal,
   MeetingSummary,
   QuestionResponse,
 } from "./types";
@@ -17,17 +25,26 @@ export function App() {
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [question, setQuestion] = useState("What did Anna originally promise?");
   const [answer, setAnswer] = useState<QuestionResponse | null>(null);
+  const [proposals, setProposals] = useState<ExtractionProposal[]>([]);
+  const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
   const [isAsking, setIsAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([fetchDemoMeeting(), fetchPaginationTimeline()])
-      .then(([meeting, commitmentTimeline]) => {
+    fetchDemoMeeting()
+      .then((meeting) => {
         setData(meeting);
-        setTimeline(commitmentTimeline);
-        return fetchWorkspaceMeetings(meeting.workspace.id);
+        return Promise.all([
+          fetchPaginationTimeline(),
+          fetchWorkspaceMeetings(meeting.workspace.id),
+          fetchProposals(meeting.workspace.id),
+        ]);
       })
-      .then((meetingList) => setMeetings(meetingList.meetings))
+      .then(([commitmentTimeline, meetingList, proposalList]) => {
+        setTimeline(commitmentTimeline);
+        setMeetings(meetingList.meetings);
+        setProposals(proposalList.proposals);
+      })
       .catch((reason: unknown) => {
         setError(
           reason instanceof Error ? reason.message : "Unable to load MeetFlow demo",
@@ -46,6 +63,32 @@ export function App() {
       setError(reason instanceof Error ? reason.message : "Unable to answer question");
     } finally {
       setIsAsking(false);
+    }
+  }
+
+  async function handleProposalReview(
+    proposal: ExtractionProposal,
+    action: "accept" | "reject" | "edit",
+  ) {
+    if (!data) return;
+    setError(null);
+    try {
+      const reviewed = await reviewProposal(
+        data.workspace.id,
+        proposal.id,
+        action,
+        action === "edit" ? proposal : undefined,
+      );
+      if (reviewed.review_state === "accepted" || reviewed.review_state === "rejected") {
+        setProposals((current) => current.filter((item) => item.id !== proposal.id));
+      } else {
+        setProposals((current) =>
+          current.map((item) => (item.id === reviewed.id ? reviewed : item)),
+        );
+      }
+      setEditingProposalId(null);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to review proposal");
     }
   }
 
@@ -68,7 +111,7 @@ export function App() {
   return (
     <main className="page">
       <header>
-        <p className="eyebrow">MeetFlow · Milestone 1 complete</p>
+        <p className="eyebrow">MeetFlow · Milestone 2 review queue</p>
         <h1>{data.workspace.name}</h1>
         <p className="intro">A source-first view of the synthetic meeting record.</p>
       </header>
@@ -124,6 +167,70 @@ export function App() {
             </li>
           ))}
         </ol>
+      </section>
+
+      <section className="card" aria-labelledby="review-title">
+        <p className="eyebrow">Human review</p>
+        <h2 id="review-title">{proposals.length} proposals need review</h2>
+        {proposals.length === 0 && <p className="metadata">The review queue is clear.</p>}
+        <div className="proposal-list">
+          {proposals.map((proposal) => (
+            <article className="proposal" key={proposal.id}>
+              <div className="event-heading">
+                <strong>{proposal.kind.replaceAll("_", " ")}</strong>
+                <span>{proposal.review_state}</span>
+              </div>
+              <h3>{proposal.topic_label}</h3>
+              <p>{proposal.action}</p>
+              <p className="metadata">
+                {proposal.actor_alias ?? "Unknown owner"} · due {proposal.due_date ?? "unknown"}
+              </p>
+              {proposal.reason_text && <p className="metadata">{proposal.reason_text}</p>}
+              <div className="proposal-evidence">
+                {proposal.evidence.map((evidence) => (
+                  <blockquote key={evidence.id}>
+                    <span className="segment-id">{evidence.segment_id}</span>
+                    “{evidence.quoted_span ?? evidence.raw_text}”
+                  </blockquote>
+                ))}
+              </div>
+              {editingProposalId === proposal.id && (
+                <label className="edit-control">
+                  Corrected action
+                  <input
+                    value={proposal.action}
+                    onChange={(event) =>
+                      setProposals((current) =>
+                        current.map((item) =>
+                          item.id === proposal.id
+                            ? { ...item, action: event.target.value }
+                            : item,
+                        ),
+                      )
+                    }
+                  />
+                </label>
+              )}
+              <div className="proposal-actions">
+                <button type="button" onClick={() => handleProposalReview(proposal, "accept")}>
+                  Accept
+                </button>
+                <button type="button" onClick={() => handleProposalReview(proposal, "reject")}>
+                  Reject
+                </button>
+                {editingProposalId === proposal.id ? (
+                  <button type="button" onClick={() => handleProposalReview(proposal, "edit")}>
+                    Save correction
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setEditingProposalId(proposal.id)}>
+                    Edit
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
       </section>
 
       <section className="card" aria-labelledby="meeting-title">

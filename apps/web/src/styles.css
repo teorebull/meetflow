@@ -69,6 +69,64 @@ h2 {
   margin-top: 24px;
 }
 
+.proposal-list {
+  display: grid;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.proposal {
+  padding: 16px;
+  border: 1px solid #e3c98b;
+  border-left: 3px solid #d59b22;
+  background: #fffaf0;
+}
+
+.proposal h3 {
+  margin-bottom: 4px;
+}
+
+.proposal-evidence blockquote {
+  margin: 8px 0;
+  padding: 10px;
+  border-left: 3px solid #d59b22;
+  background: white;
+  font-size: 0.95rem;
+}
+
+.proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.proposal-actions button,
+.edit-control input {
+  padding: 8px 12px;
+  border: 1px solid #cbd0ed;
+  border-radius: 8px;
+  font: inherit;
+}
+
+.proposal-actions button {
+  color: #394277;
+  background: white;
+  cursor: pointer;
+}
+
+.edit-control {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  font-weight: 700;
+}
+
+.edit-control input {
+  width: min(100%, 520px);
+  box-sizing: border-box;
+}
+
 .timeline-event {
   padding: 16px;
   border-left: 3px solid #5b65a8;

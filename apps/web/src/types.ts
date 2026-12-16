@@ -85,3 +85,40 @@ export type MeetingSummary = {
 export type MeetingListResponse = {
   meetings: MeetingSummary[];
 };
+
+export type ProposalEvidence = {
+  id: string;
+  segment_id: string;
+  meeting_id: string;
+  speaker: string;
+  raw_text: string;
+  line_number: number;
+  timestamp_ms: number;
+  role: string;
+  quoted_span: string | null;
+};
+
+export type ExtractionProposal = {
+  id: string;
+  run_id: string;
+  kind: string;
+  actor_alias: string | null;
+  topic_label: string;
+  action: string;
+  due_date: string | null;
+  due_date_is_explicit: boolean;
+  source_segment_ids: string[];
+  reason_status: string;
+  reason_text: string | null;
+  proposed_update_of: string | null;
+  model_confidence: number | null;
+  review_state: string;
+  provider: string;
+  model: string | null;
+  prompt_version: string;
+  evidence: ProposalEvidence[];
+};
+
+export type ExtractionProposalListResponse = {
+  proposals: ExtractionProposal[];
+};
