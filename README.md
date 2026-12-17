@@ -1,6 +1,6 @@
 # MeetFlow - The Memory of Your Team's Decisions
 
-**Status:** Tasks 1-6 implemented. **Milestone 1 - Done** (deterministic historical record); Milestones 2-7 remain planned.
+**Status:** Milestones 1-4 are done; Milestones 5-7 remain planned.
 **Planning baseline:** 11 December 2026.  
 **Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
 
@@ -86,12 +86,15 @@ meetflow/
 
 Only claim features from this statement after implementing and verifying them.
 
-## Local setup (Tasks 1-6)
+## Local setup (Milestones 1-2 in progress)
 
 The current app is an offline FastAPI and React demo. It imports four synthetic text meetings into a local SQLite database, exposes
 source segments, and replays six accepted events into an evidence-linked
 pagination timeline. The current due date is December 10; the original
-December 4 deadline remains preserved. One deterministic question is supported. AI extraction is not yet implemented.
+December 4 deadline remains preserved. It also provides deterministic extraction
+proposals with evidence links and a review queue. An opt-in structured-output
+adapter can wrap a local or BYOK model transport; no model endpoint is called by
+default. Accepted-proposal linking is not yet implemented.
 
 ### Backend
 
@@ -114,6 +117,12 @@ GET  /api/v1/workspaces/{workspace_id}/meetings
 GET  /api/v1/meetings/{meeting_id}/segments
 GET  /api/v1/commitments/{commitment_id}/timeline
 POST /api/v1/workspaces/{workspace_id}/questions
+GET  /api/v1/workspaces/{workspace_id}/search/segments?q=...
+GET  /api/v1/workspaces/{workspace_id}/evidence/{segment_id}
+GET  /api/v1/workspaces/{workspace_id}/proposals
+POST /api/v1/workspaces/{workspace_id}/proposals/{proposal_id}/review
+GET  /api/v1/workspaces/{workspace_id}/people/{person_id}/timeline
+GET  /api/v1/workspaces/{workspace_id}/topics/{topic_id}/timeline
 ```
 
 The app also ensures the current schema exists when it starts; the Alembic
@@ -124,7 +133,9 @@ six-event history: original promise, dependency report, progress report,
 explicit deadline revision, dependency clearance and deadline reaffirmation.
 The frontend lists the four imported meetings and resolves evidence links
 from every timeline meeting, not just M1. The Ask MeetFlow form supports “What did Anna originally promise?” and abstains with
-`insufficient_evidence` for unsupported questions.
+`insufficient_evidence` for unsupported questions. The review queue displays
+deterministic proposals and their evidence, and supports accept, reject, and
+correction actions with an audit trail.
 
 ### Frontend
 

@@ -3,8 +3,12 @@ import type {
   DemoMeetingResponse,
   ExtractionProposal,
   ExtractionProposalListResponse,
+  EvidenceSegment,
+  PersonTimeline,
+  TopicTimeline,
   MeetingListResponse,
   QuestionResponse,
+  SegmentSearchResponse,
 } from "./types";
 
 export async function fetchDemoMeeting(): Promise<DemoMeetingResponse> {
@@ -35,6 +39,32 @@ export async function fetchPaginationTimeline(): Promise<CommitmentTimeline> {
   return (await response.json()) as CommitmentTimeline;
 }
 
+export async function fetchPersonTimeline(
+  workspaceId: string,
+  personId: string,
+): Promise<PersonTimeline> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/people/${personId}/timeline`,
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to load person timeline (${response.status})`);
+  }
+  return (await response.json()) as PersonTimeline;
+}
+
+export async function fetchTopicTimeline(
+  workspaceId: string,
+  topicId: string,
+): Promise<TopicTimeline> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/topics/${topicId}/timeline`,
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to load topic timeline (${response.status})`);
+  }
+  return (await response.json()) as TopicTimeline;
+}
+
 export async function askQuestion(
   workspaceId: string,
   question: string,
@@ -48,6 +78,32 @@ export async function askQuestion(
     throw new Error(`Unable to answer question (${response.status})`);
   }
   return (await response.json()) as QuestionResponse;
+}
+
+export async function searchSegments(
+  workspaceId: string,
+  query: string,
+): Promise<SegmentSearchResponse> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/search/segments?q=${encodeURIComponent(query)}`,
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to search transcript (${response.status})`);
+  }
+  return (await response.json()) as SegmentSearchResponse;
+}
+
+export async function fetchEvidenceSegment(
+  workspaceId: string,
+  segmentId: string,
+): Promise<EvidenceSegment> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/evidence/${segmentId}`,
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to resolve evidence (${response.status})`);
+  }
+  return (await response.json()) as EvidenceSegment;
 }
 
 export async function fetchProposals(

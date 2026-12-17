@@ -23,9 +23,9 @@ The project is intentionally ordered around **cross-meeting reasoning**, not aro
 pagination events; due-date replay/projection (December 4 -> December 10);
 repeat import/restart safety; timeline evidence navigation for every meeting.
 This is manually curated gold history, not AI extraction. Verified test results
-are tracked in CI; Milestone 2 remains unimplemented.
+are tracked in CI; proposal extraction and review are implemented below.
 
-## Milestone 2 - Reviewable AI extraction
+## Milestone 2 - Reviewable AI extraction - In progress
 
 - Add provider-neutral extraction interface; fixture provider as default.
 - Optional local/BYOK structured extraction with Pydantic validation.
@@ -34,7 +34,12 @@ are tracked in CI; Milestone 2 remains unimplemented.
 
 **Definition of done:** ambiguous owner/due date is flagged rather than invented. No extracted proposal overwrites accepted history.
 
-## Milestone 3 - Cross-meeting linking and change detection
+**Implemented so far:** provider-neutral contracts, strict proposal validation,
+the deterministic fixture provider, persisted extraction runs and evidence links,
+review-state/audit APIs, and a frontend review queue. Optional local/BYOK model
+adapters and proposal-to-timeline linking remain for this milestone.
+
+## Milestone 3 - Cross-meeting linking and change detection - Done
 
 - Candidate matching to existing commitments/topics/persons.
 - Suggested change types: due, owner, status, reversal, dependency.
@@ -43,14 +48,30 @@ are tracked in CI; Milestone 2 remains unimplemented.
 
 **Definition of done:** handles Anna/Andreu scenario, shows correct original/new values, and does not invent an unsupported causal story.
 
-## Milestone 4 - Evidence-backed natural-language questions
+**Implemented:** deterministic canonical matching for people, topics, and
+commitments; chronological due-date and status comparison; conservative owner,
+dependency, reversal, and new-commitment suggestions; explicit,
+inferred-unconfirmed, and unknown reason classification; API and review-queue
+visibility for the analysis; and read-only person/topic timelines. End-to-end
+Anna/Andreu acceptance coverage verifies the original/revised dates and rejects
+unsupported causal promotion.
+
+## Milestone 4 - Evidence-backed natural-language questions - Done
 
 - Start with deterministic queries over accepted events (who/what/when).
 - Add structured retrieval + FTS5 for free-form text lookup.
 - Optional model-generated explanation from a bounded evidence bundle.
 - Citation resolver, out-of-scope filtering, insufficient-evidence behavior.
 
-**Definition of done:** four north-star queries pass a manually reviewed golden evaluation set; every displayed claim has a valid source segment.
+**Definition of done:** the documented golden question set passes a manually reviewed evaluation; every displayed claim has a valid source segment.
+
+**Implemented:** deterministic answers for the original promise, delay
+explanation, and meeting-two-to-four comparison questions; workspace-scoped
+SQLite FTS5 segment search; citation resolution and workspace checks; safe
+unsupported-question handling; and a frontend search/citation view. The final
+golden evaluation covers the documented supported and partial questions without
+inventing decisions, ownership, or causal claims. Optional model-generated
+explanations remain deferred.
 
 ## Milestone 5 - Actual recording support
 

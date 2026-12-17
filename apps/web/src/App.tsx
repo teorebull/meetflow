@@ -3,15 +3,22 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   askQuestion,
   fetchDemoMeeting,
+  fetchEvidenceSegment,
   fetchPaginationTimeline,
+  fetchPersonTimeline,
   fetchProposals,
+  fetchTopicTimeline,
   fetchWorkspaceMeetings,
   reviewProposal,
+  searchSegments,
 } from "./api";
 import type {
   CommitmentTimeline,
   DemoMeetingResponse,
   ExtractionProposal,
+  EvidenceSegment,
+  PersonTimeline,
+  TopicTimeline,
   MeetingSummary,
   QuestionResponse,
 } from "./types";
@@ -22,9 +29,14 @@ export function App() {
   const [data, setData] = useState<DemoMeetingResponse | null>(null);
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
   const [timeline, setTimeline] = useState<CommitmentTimeline | null>(null);
+  const [personTimeline, setPersonTimeline] = useState<PersonTimeline | null>(null);
+  const [topicTimeline, setTopicTimeline] = useState<TopicTimeline | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [question, setQuestion] = useState("What did Anna originally promise?");
   const [answer, setAnswer] = useState<QuestionResponse | null>(null);
+  const [resolvedEvidence, setResolvedEvidence] = useState<EvidenceSegment | null>(null);
+  const [searchText, setSearchText] = useState("");
+  const [searchResults, setSearchResults] = useState<EvidenceSegment[]>([]);
   const [proposals, setProposals] = useState<ExtractionProposal[]>([]);
   const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
   const [isAsking, setIsAsking] = useState(false);
@@ -38,12 +50,16 @@ export function App() {
           fetchPaginationTimeline(),
           fetchWorkspaceMeetings(meeting.workspace.id),
           fetchProposals(meeting.workspace.id),
+          fetchPersonTimeline(meeting.workspace.id, "project-alpha:person:anna"),
+          fetchTopicTimeline(meeting.workspace.id, "api-pagination"),
         ]);
       })
-      .then(([commitmentTimeline, meetingList, proposalList]) => {
+      .then(([commitmentTimeline, meetingList, proposalList, person, topic]) => {
         setTimeline(commitmentTimeline);
         setMeetings(meetingList.meetings);
         setProposals(proposalList.proposals);
+        setPersonTimeline(person);
+        setTopicTimeline(topic);
       })
       .catch((reason: unknown) => {
         setError(
@@ -63,6 +79,25 @@ export function App() {
       setError(reason instanceof Error ? reason.message : "Unable to answer question");
     } finally {
       setIsAsking(false);
+    }
+  }
+
+  async function openEvidence(segmentId: string) {
+    if (!data) return;
+    try {
+      setResolvedEvidence(await fetchEvidenceSegment(data.workspace.id, segmentId));
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to resolve evidence");
+    }
+  }
+
+  async function handleSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!data || !searchText.trim()) return;
+    try {
+      setSearchResults((await searchSegments(data.workspace.id, searchText)).results);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to search transcript");
     }
   }
 
@@ -111,7 +146,7 @@ export function App() {
   return (
     <main className="page">
       <header>
-        <p className="eyebrow">MeetFlow · Milestone 2 review queue</p>
+        <p className="eyebrow">MeetFlow · Milestone 3 timelines</p>
         <h1>{data.workspace.name}</h1>
         <p className="intro">A source-first view of the synthetic meeting record.</p>
       </header>
@@ -142,7 +177,7 @@ export function App() {
                   <button
                     className="evidence-button"
                     key={segmentId}
-                    onClick={() => setSelectedSegmentId(segmentId)}
+                    onClick={() => void openEvidence(segmentId)}
                     type="button"
                   >
                     Cite {segmentId}
@@ -155,6 +190,43 @@ export function App() {
             ))}
           </div>
         )}
+        {resolvedEvidence && (
+          <aside className="source-panel" aria-live="polite">
+            <p className="eyebrow">Resolved citation</p>
+            <strong>
+              {resolvedEvidence.meeting_title} · {resolvedEvidence.segment_id} · {resolvedEvidence.speaker}
+            </strong>
+            <blockquote>{resolvedEvidence.raw_text}</blockquote>
+          </aside>
+        )}
+      </section>
+
+      <section className="card" aria-labelledby="search-title">
+        <p className="eyebrow">Transcript search</p>
+        <h2 id="search-title">Find exact meeting text</h2>
+        <form className="question-form" onSubmit={handleSearch}>
+          <label htmlFor="search">Search terms</label>
+          <div className="question-controls">
+            <input
+              id="search"
+              onChange={(event) => setSearchText(event.target.value)}
+              placeholder="authentication pagination"
+              value={searchText}
+            />
+            <button type="submit">Search</button>
+          </div>
+        </form>
+        {searchResults.map((result) => (
+          <button
+            className="search-result"
+            key={result.segment_id}
+            onClick={() => void openEvidence(result.segment_id)}
+            type="button"
+          >
+            <strong>{result.meeting_title} · {result.speaker}</strong>
+            <span>{result.raw_text}</span>
+          </button>
+        ))}
       </section>
 
       <section className="card" aria-labelledby="meeting-list-title">
@@ -186,6 +258,17 @@ export function App() {
                 {proposal.actor_alias ?? "Unknown owner"} · due {proposal.due_date ?? "unknown"}
               </p>
               {proposal.reason_text && <p className="metadata">{proposal.reason_text}</p>}
+              <div className="proposal-analysis">
+                <p className="metadata">
+                  Matches: person {proposal.analysis.actor.status}, topic {proposal.analysis.topic.status},
+                  commitment {proposal.analysis.commitment.status}
+                </p>
+                {proposal.analysis.changes.map((change) => (
+                  <p className="change-suggestion" key={change.change_type}>
+                    <strong>{change.change_type.replaceAll("_", " ")}</strong>: {change.explanation}
+                  </p>
+                ))}
+              </div>
               <div className="proposal-evidence">
                 {proposal.evidence.map((evidence) => (
                   <blockquote key={evidence.id}>
@@ -294,6 +377,39 @@ export function App() {
           </aside>
         )}
       </section>
+
+      {personTimeline && topicTimeline && (
+        <section className="timeline-indexes" aria-label="Linked timelines">
+          <article className="card compact-card">
+            <p className="eyebrow">Person timeline</p>
+            <h2>{personTimeline.person_name}</h2>
+            <div className="timeline">
+              {personTimeline.events.map((event) => (
+                <article className="timeline-event" key={event.id}>
+                  <div className="event-heading">
+                    <strong>{event.event_type.replaceAll("_", " ")}</strong>
+                    <span>{event.meeting_id}</span>
+                  </div>
+                  <p className="metadata">reason: {event.reason_status}</p>
+                </article>
+              ))}
+            </div>
+          </article>
+          <article className="card compact-card">
+            <p className="eyebrow">Topic timeline</p>
+            <h2>{topicTimeline.topic_label}</h2>
+            {topicTimeline.commitments.map((item) => (
+              <div className="topic-summary" key={item.commitment_id}>
+                <strong>{item.action}</strong>
+                <p className="metadata">
+                  {item.current_owner_name ?? "Unknown owner"} · due {item.current_due_date ?? "unknown"}
+                </p>
+                <p>{item.events.length} accepted events</p>
+              </div>
+            ))}
+          </article>
+        </section>
+      )}
     </main>
   );
 }

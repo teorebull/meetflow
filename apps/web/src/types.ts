@@ -61,6 +61,18 @@ export type CommitmentTimeline = {
   events: TimelineEvent[];
 };
 
+export type PersonTimeline = {
+  person_id: string;
+  person_name: string;
+  events: TimelineEvent[];
+};
+
+export type TopicTimeline = {
+  topic_id: string;
+  topic_label: string;
+  commitments: CommitmentTimeline[];
+};
+
 export type AnswerSentence = {
   text: string;
   evidence_segment_ids: string[];
@@ -86,6 +98,21 @@ export type MeetingListResponse = {
   meetings: MeetingSummary[];
 };
 
+export type EvidenceSegment = {
+  segment_id: string;
+  meeting_id: string;
+  meeting_title: string;
+  speaker: string;
+  raw_text: string;
+  line_number: number;
+  timestamp_ms: number;
+};
+
+export type SegmentSearchResponse = {
+  query: string;
+  results: EvidenceSegment[];
+};
+
 export type ProposalEvidence = {
   id: string;
   segment_id: string;
@@ -96,6 +123,36 @@ export type ProposalEvidence = {
   timestamp_ms: number;
   role: string;
   quoted_span: string | null;
+};
+
+export type EntityMatch = {
+  status: "exact" | "suggested" | "ambiguous" | "unmatched";
+  entity_id: string | null;
+  label: string | null;
+  reason: string;
+};
+
+export type ChangeSuggestion = {
+  change_type:
+    | "new_commitment"
+    | "due_date_changed"
+    | "owner_changed"
+    | "status_changed"
+    | "reversal"
+    | "dependency"
+    | "no_change";
+  target_id: string | null;
+  old_value: Record<string, unknown>;
+  new_value: Record<string, unknown>;
+  reason_status: "explicit" | "inferred_unconfirmed" | "unknown";
+  explanation: string;
+};
+
+export type ProposalAnalysis = {
+  actor: EntityMatch;
+  topic: EntityMatch;
+  commitment: EntityMatch;
+  changes: ChangeSuggestion[];
 };
 
 export type ExtractionProposal = {
@@ -117,6 +174,7 @@ export type ExtractionProposal = {
   model: string | null;
   prompt_version: string;
   evidence: ProposalEvidence[];
+  analysis: ProposalAnalysis;
 };
 
 export type ExtractionProposalListResponse = {

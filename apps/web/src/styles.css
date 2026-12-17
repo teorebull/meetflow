@@ -69,6 +69,26 @@ h2 {
   margin-top: 24px;
 }
 
+.timeline-indexes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 0 16px;
+}
+
+.compact-card {
+  min-width: 0;
+}
+
+.topic-summary {
+  margin-top: 16px;
+  padding: 12px;
+  background: #f8f9fd;
+}
+
+.topic-summary p {
+  margin-bottom: 0;
+}
+
 .proposal-list {
   display: grid;
   gap: 16px;
@@ -92,6 +112,22 @@ h2 {
   border-left: 3px solid #d59b22;
   background: white;
   font-size: 0.95rem;
+}
+
+.proposal-analysis {
+  margin: 12px 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: #fff3d6;
+}
+
+.proposal-analysis p {
+  margin: 4px 0;
+}
+
+.change-suggestion {
+  color: #684d12;
+  font-size: 0.94rem;
 }
 
 .proposal-actions {
@@ -165,6 +201,20 @@ h2 {
   border: 1px solid #cbd0ed;
   border-radius: 10px;
   background: #f1f3ff;
+}
+
+.search-result {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #cbd0ed;
+  border-radius: 8px;
+  text-align: left;
+  color: inherit;
+  background: #f8f9fd;
+  cursor: pointer;
 }
 
 blockquote {
