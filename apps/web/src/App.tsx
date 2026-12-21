@@ -1,15 +1,20 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   askQuestion,
+  correctTranscriptSegment,
+  deleteRecording,
   fetchDemoMeeting,
   fetchEvidenceSegment,
   fetchPaginationTimeline,
+  fetchRecordingTranscript,
+  fetchRecordings,
   fetchPersonTimeline,
   fetchProposals,
   fetchTopicTimeline,
   fetchWorkspaceMeetings,
   reviewProposal,
+  setRecordingRetention,
   searchSegments,
 } from "./api";
 import type {
@@ -21,6 +26,8 @@ import type {
   TopicTimeline,
   MeetingSummary,
   QuestionResponse,
+  Recording,
+  TranscriptResponse,
 } from "./types";
 
 import "./styles.css";
@@ -28,6 +35,12 @@ import "./styles.css";
 export function App() {
   const [data, setData] = useState<DemoMeetingResponse | null>(null);
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
+  const [recordings, setRecordings] = useState<Recording[]>([]);
+  const [recordingTranscript, setRecordingTranscript] = useState<TranscriptResponse | null>(null);
+  const [editingAudioSegmentId, setEditingAudioSegmentId] = useState<string | null>(null);
+  const [audioCorrection, setAudioCorrection] = useState("");
+  const [retentionDate, setRetentionDate] = useState("");
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [timeline, setTimeline] = useState<CommitmentTimeline | null>(null);
   const [personTimeline, setPersonTimeline] = useState<PersonTimeline | null>(null);
   const [topicTimeline, setTopicTimeline] = useState<TopicTimeline | null>(null);
@@ -49,17 +62,27 @@ export function App() {
         return Promise.all([
           fetchPaginationTimeline(),
           fetchWorkspaceMeetings(meeting.workspace.id),
+          fetchRecordings(meeting.workspace.id),
           fetchProposals(meeting.workspace.id),
           fetchPersonTimeline(meeting.workspace.id, "project-alpha:person:anna"),
           fetchTopicTimeline(meeting.workspace.id, "api-pagination"),
         ]);
       })
-      .then(([commitmentTimeline, meetingList, proposalList, person, topic]) => {
+      .then(async ([commitmentTimeline, meetingList, recordingList, proposalList, person, topic]) => {
         setTimeline(commitmentTimeline);
         setMeetings(meetingList.meetings);
+        setRecordings(recordingList.recordings);
         setProposals(proposalList.proposals);
         setPersonTimeline(person);
         setTopicTimeline(topic);
+        if (recordingList.recordings[0]?.status === "transcribed") {
+          setRecordingTranscript(
+            await fetchRecordingTranscript(
+              "project-alpha",
+              recordingList.recordings[0].id,
+            ),
+          );
+        }
       })
       .catch((reason: unknown) => {
         setError(
@@ -98,6 +121,58 @@ export function App() {
       setSearchResults((await searchSegments(data.workspace.id, searchText)).results);
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Unable to search transcript");
+    }
+  }
+
+  async function saveAudioCorrection(segmentId: string) {
+    if (!data || !recordingTranscript || !audioCorrection.trim()) return;
+    try {
+      setRecordingTranscript(
+        await correctTranscriptSegment(
+          data.workspace.id,
+          recordingTranscript.recording.id,
+          segmentId,
+          audioCorrection,
+        ),
+      );
+      setEditingAudioSegmentId(null);
+      setAudioCorrection("");
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to correct transcript");
+    }
+  }
+
+  async function saveRetention() {
+    if (!data || !recordingTranscript) return;
+    try {
+      const updated = await setRecordingRetention(
+        data.workspace.id,
+        recordingTranscript.recording.id,
+        retentionDate ? `${retentionDate}T00:00:00Z` : null,
+      );
+      setRecordings((current) =>
+        current.map((recording) => (recording.id === updated.id ? updated : recording)),
+      );
+      setRecordingTranscript((current) =>
+        current ? { ...current, recording: updated } : current,
+      );
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to update retention");
+    }
+  }
+
+  async function removeRecording() {
+    if (!data || !recordingTranscript || !window.confirm("Delete this recording and transcript?")) {
+      return;
+    }
+    try {
+      await deleteRecording(data.workspace.id, recordingTranscript.recording.id);
+      setRecordings((current) =>
+        current.filter((recording) => recording.id !== recordingTranscript.recording.id),
+      );
+      setRecordingTranscript(null);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to delete recording");
     }
   }
 
@@ -240,6 +315,70 @@ export function App() {
           ))}
         </ol>
       </section>
+
+      {recordingTranscript && (
+        <section className="card" aria-labelledby="audio-title">
+          <p className="eyebrow">Audio transcript</p>
+          <h2 id="audio-title">{recordingTranscript.recording.original_filename}</h2>
+          <div className="recording-controls">
+            <label>
+              Retain until
+              <input
+                type="date"
+                value={retentionDate}
+                onChange={(event) => setRetentionDate(event.target.value)}
+              />
+            </label>
+            <button type="button" onClick={() => void saveRetention()}>
+              Save retention
+            </button>
+            <button type="button" onClick={() => void removeRecording()}>
+              Delete recording
+            </button>
+          </div>
+          <audio
+            controls
+            ref={audioRef}
+            src={`/api/v1/workspaces/${data.workspace.id}/recordings/${recordingTranscript.recording.id}/audio`}
+          />
+          <div className="audio-transcript">
+            {recordingTranscript.segments.map((segment) => (
+              <article className="audio-segment" key={segment.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (audioRef.current) audioRef.current.currentTime = segment.timestamp_ms / 1000;
+                  }}
+                >
+                  {segment.timestamp_ms} ms
+                </button>
+                <p>{segment.raw_text}</p>
+                {editingAudioSegmentId === segment.id ? (
+                  <div className="edit-control">
+                    <input
+                      value={audioCorrection}
+                      onChange={(event) => setAudioCorrection(event.target.value)}
+                    />
+                    <button type="button" onClick={() => void saveAudioCorrection(segment.id)}>
+                      Save correction
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingAudioSegmentId(segment.id);
+                      setAudioCorrection(segment.raw_text);
+                    }}
+                  >
+                    Correct text
+                  </button>
+                )}
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="card" aria-labelledby="review-title">
         <p className="eyebrow">Human review</p>

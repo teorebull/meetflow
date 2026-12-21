@@ -1,6 +1,6 @@
 # MeetFlow - The Memory of Your Team's Decisions
 
-**Status:** Milestones 1-4 are done; Milestones 5-7 remain planned.
+**Status:** Milestones 1-4 are done; Milestone 5 audio import/transcription is in progress; Milestones 6-7 remain planned.
 **Planning baseline:** 11 December 2026.  
 **Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
 
@@ -119,6 +119,11 @@ GET  /api/v1/commitments/{commitment_id}/timeline
 POST /api/v1/workspaces/{workspace_id}/questions
 GET  /api/v1/workspaces/{workspace_id}/search/segments?q=...
 GET  /api/v1/workspaces/{workspace_id}/evidence/{segment_id}
+POST /api/v1/workspaces/{workspace_id}/recordings
+POST /api/v1/workspaces/{workspace_id}/recordings/{recording_id}/transcribe
+GET  /api/v1/workspaces/{workspace_id}/recordings/{recording_id}/audio
+GET  /api/v1/workspaces/{workspace_id}/recordings/{recording_id}/transcript
+POST /api/v1/workspaces/{workspace_id}/recordings/{recording_id}/transcript/corrections
 GET  /api/v1/workspaces/{workspace_id}/proposals
 POST /api/v1/workspaces/{workspace_id}/proposals/{proposal_id}/review
 GET  /api/v1/workspaces/{workspace_id}/people/{person_id}/timeline

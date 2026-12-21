@@ -98,6 +98,29 @@ export type MeetingListResponse = {
   meetings: MeetingSummary[];
 };
 
+export type Recording = {
+  id: string;
+  meeting_id: string;
+  original_filename: string;
+  media_type: string;
+  size_bytes: number;
+  duration_ms: number;
+  content_sha256: string;
+  consent_confirmed: boolean;
+  status: string;
+  retention_until: string | null;
+};
+
+export type RecordingListResponse = {
+  recordings: Recording[];
+};
+
+export type TranscriptResponse = {
+  recording: Recording;
+  transcript_id: string;
+  segments: Segment[];
+};
+
 export type EvidenceSegment = {
   segment_id: string;
   meeting_id: string;

@@ -36,6 +36,50 @@ class MeetingListResponse(BaseModel):
     meetings: list[MeetingSummary]
 
 
+class RecordingResponse(BaseModel):
+    id: str
+    meeting_id: str
+    original_filename: str
+    media_type: str
+    size_bytes: int
+    duration_ms: int
+    content_sha256: str
+    consent_confirmed: bool
+    status: str
+    retention_until: datetime | None = None
+
+
+class TranscriptionRequest(BaseModel):
+    provider: Literal["fixture", "faster-whisper"] = "fixture"
+    model_size: str = Field(default="tiny", min_length=1, max_length=50)
+
+
+class TranscriptionResponse(BaseModel):
+    recording: RecordingResponse
+    transcript_id: str
+    segments: list[Segment]
+
+
+class RecordingListResponse(BaseModel):
+    recordings: list[RecordingResponse]
+
+
+class TranscriptCorrectionRequest(BaseModel):
+    segment_id: str = Field(min_length=1)
+    corrected_text: str = Field(min_length=1)
+    editor: str = Field(min_length=1)
+
+
+class TranscriptResponse(BaseModel):
+    recording: RecordingResponse
+    transcript_id: str
+    segments: list[Segment]
+
+
+class RecordingRetentionRequest(BaseModel):
+    retention_until: datetime | None = None
+
+
 class SegmentListResponse(BaseModel):
     meeting_id: str
     segments: list[Segment]

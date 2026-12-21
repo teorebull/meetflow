@@ -217,6 +217,59 @@ h2 {
   cursor: pointer;
 }
 
+.audio-transcript {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.recording-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.recording-controls label {
+  display: grid;
+  gap: 4px;
+  color: #687087;
+  font-size: 0.9rem;
+}
+
+.recording-controls input,
+.recording-controls button {
+  padding: 8px 12px;
+  border: 1px solid #cbd0ed;
+  border-radius: 8px;
+  font: inherit;
+}
+
+.recording-controls button {
+  color: #394277;
+  background: white;
+  cursor: pointer;
+}
+
+.audio-segment {
+  padding: 12px;
+  border-left: 3px solid #5b65a8;
+  background: #f8f9fd;
+}
+
+.audio-segment > button:first-child {
+  border: 0;
+  color: #394277;
+  background: transparent;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.audio-segment p {
+  margin: 8px 0;
+}
+
 blockquote {
   margin: 12px 0;
   font-size: 1.05rem;

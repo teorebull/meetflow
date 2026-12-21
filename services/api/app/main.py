@@ -1,12 +1,15 @@
 """FastAPI entry point for the MeetFlow local application."""
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from sqlalchemy import delete as sqlalchemy_delete
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -26,11 +29,27 @@ from .api_schemas import (
     ProposalReviewResponse,
     QuestionRequest,
     QuestionResponse,
+    RecordingListResponse,
+    RecordingResponse,
+    RecordingRetentionRequest,
     SegmentListResponse,
     SegmentSearchResponse,
     SegmentSearchResult,
     TimelineEventResponse,
     TopicTimelineResponse,
+    TranscriptCorrectionRequest,
+    TranscriptionRequest,
+    TranscriptionResponse,
+    TranscriptResponse,
+)
+from .audio import (
+    AudioValidationError,
+    FasterWhisperTranscriptionProvider,
+    FixtureTranscriptionProvider,
+    TranscriptionError,
+    recording_duration_ms,
+    save_recording,
+    transcribe_recording,
 )
 from .db import Database, configured_database_url
 from .demo_seed import seed_fixture_extraction, seed_project_alpha
@@ -45,14 +64,16 @@ from .models import (
     ExtractionProposalModel,
     MeetingModel,
     PersonModel,
+    RecordingModel,
     SegmentModel,
     TopicModel,
+    TranscriptCorrectionModel,
     TranscriptModel,
 )
 from .persistence import import_transcript
 from .questions import answer_question
 from .schemas import DemoMeetingResponse, Meeting, Segment, Workspace
-from .search import search_segments
+from .search import rebuild_fts_index, search_segments
 
 
 def get_session(request: Request):
@@ -88,12 +109,18 @@ def _display_started_at(meeting: MeetingModel) -> datetime:
 
 
 def create_app(
-    database_url: str | None = None, *, seed_demo: bool | None = None
+    database_url: str | None = None,
+    *,
+    seed_demo: bool | None = None,
+    recording_dir: str | Path | None = None,
 ) -> FastAPI:
     """Create an application, optionally using an isolated database URL."""
 
     app = FastAPI(title="MeetFlow API", version="0.1.0")
     app.state.database = Database(database_url or configured_database_url())
+    app.state.recording_dir = Path(
+        recording_dir or os.getenv("MEETFLOW_RECORDINGS_DIR", "data/recordings")
+    )
     app.state.database.create_schema()
     if seed_demo is None:
         seed_demo = database_url is None
@@ -150,6 +177,254 @@ def create_app(
         return MeetingImportResponse(
             status=import_status,
             meeting=_meeting_summary(session, meeting),
+        )
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/recordings",
+        response_model=RecordingResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
+    async def import_recording(
+        workspace_id: str,
+        request: Request,
+        meeting_id: str = Query(min_length=1),
+        title: str = Query(min_length=1),
+        started_at: datetime = Query(),
+        timezone: str = Query(min_length=1),
+        duration_ms: int | None = Query(default=None, ge=1),
+        consent_confirmed: bool = Query(default=False),
+        session: Session = Depends(get_session),
+    ) -> RecordingResponse:
+        media_type = request.headers.get("content-type", "").split(";", 1)[0]
+        filename = request.headers.get("x-filename", "recording.audio")
+        content_length = request.headers.get("content-length")
+        if content_length and int(content_length) > 100 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Recording is too large")
+        data = await request.body()
+        detected_duration = recording_duration_ms(data, media_type)
+        resolved_duration = detected_duration or duration_ms
+        if resolved_duration is None:
+            raise HTTPException(
+                status_code=422,
+                detail="duration_ms is required for non-WAV audio",
+            )
+        try:
+            recording = save_recording(
+                session,
+                recording_dir=request.app.state.recording_dir,
+                workspace_id=workspace_id,
+                workspace_name=workspace_id,
+                meeting_id=meeting_id,
+                title=title,
+                started_at=started_at,
+                timezone=timezone,
+                filename=filename,
+                media_type=media_type,
+                data=data,
+                duration_ms=resolved_duration,
+                consent_confirmed=consent_confirmed,
+            )
+            session.commit()
+        except AudioValidationError as error:
+            session.rollback()
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return _recording_response(recording)
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}/transcribe",
+        response_model=TranscriptionResponse,
+    )
+    def transcribe_audio(
+        workspace_id: str,
+        recording_id: str,
+        payload: TranscriptionRequest,
+        session: Session = Depends(get_session),
+    ) -> TranscriptionResponse:
+        recording = session.get(RecordingModel, recording_id)
+        if recording is None or recording.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        provider = (
+            FixtureTranscriptionProvider()
+            if payload.provider == "fixture"
+            else FasterWhisperTranscriptionProvider()
+        )
+        try:
+            transcript = transcribe_recording(
+                session,
+                recording=recording,
+                provider=provider,
+                model_size=payload.model_size,
+            )
+            session.commit()
+        except TranscriptionError as error:
+            session.rollback()
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return TranscriptionResponse(
+            recording=_recording_response(recording),
+            transcript_id=transcript.id,
+            segments=_transcript_segments(session, recording.id, transcript),
+        )
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/recordings",
+        response_model=RecordingListResponse,
+    )
+    def list_recordings(
+        workspace_id: str, session: Session = Depends(get_session)
+    ) -> RecordingListResponse:
+        recordings = session.scalars(
+            select(RecordingModel)
+            .where(RecordingModel.workspace_id == workspace_id)
+            .order_by(RecordingModel.created_at, RecordingModel.id)
+        ).all()
+        return RecordingListResponse(
+            recordings=[_recording_response(recording) for recording in recordings]
+        )
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}/retention",
+        response_model=RecordingResponse,
+    )
+    def set_recording_retention(
+        workspace_id: str,
+        recording_id: str,
+        payload: RecordingRetentionRequest,
+        session: Session = Depends(get_session),
+    ) -> RecordingResponse:
+        recording = session.get(RecordingModel, recording_id)
+        if recording is None or recording.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        recording.retention_until = payload.retention_until
+        session.commit()
+        return _recording_response(recording)
+
+    @app.delete(
+        "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def delete_recording(
+        workspace_id: str,
+        recording_id: str,
+        confirm: bool = Query(default=False),
+        session: Session = Depends(get_session),
+    ) -> Response:
+        recording = session.get(RecordingModel, recording_id)
+        if recording is None or recording.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        if not confirm:
+            raise HTTPException(
+                status_code=400,
+                detail="Explicit confirm=true is required to delete a recording",
+            )
+        audio_path = Path(recording.storage_path)
+        transcript_ids = session.scalars(
+            select(TranscriptModel.id).where(
+                TranscriptModel.meeting_id == recording.meeting_id,
+                TranscriptModel.source_type == "audio",
+            )
+        ).all()
+        if transcript_ids:
+            session.execute(
+                sqlalchemy_delete(TranscriptCorrectionModel).where(
+                    TranscriptCorrectionModel.recording_id == recording_id
+                )
+            )
+            session.execute(
+                sqlalchemy_delete(SegmentModel).where(
+                    SegmentModel.transcript_id.in_(transcript_ids)
+                )
+            )
+            session.execute(
+                sqlalchemy_delete(TranscriptModel).where(
+                    TranscriptModel.id.in_(transcript_ids)
+                )
+            )
+        session.delete(recording)
+        session.commit()
+        rebuild_fts_index(session)
+        session.commit()
+        audio_path.unlink(missing_ok=True)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}/audio"
+    )
+    def serve_recording_audio(
+        workspace_id: str,
+        recording_id: str,
+        session: Session = Depends(get_session),
+    ) -> FileResponse:
+        recording = session.get(RecordingModel, recording_id)
+        if recording is None or recording.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        path = Path(recording.storage_path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Recording file not found")
+        return FileResponse(path, media_type=recording.media_type)
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}/transcript",
+        response_model=TranscriptResponse,
+    )
+    def get_recording_transcript(
+        workspace_id: str,
+        recording_id: str,
+        session: Session = Depends(get_session),
+    ) -> TranscriptResponse:
+        recording = session.get(RecordingModel, recording_id)
+        if recording is None or recording.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        transcript = _recording_transcript(session, recording)
+        if transcript is None:
+            raise HTTPException(status_code=404, detail="Transcript not found")
+        return TranscriptResponse(
+            recording=_recording_response(recording),
+            transcript_id=transcript.id,
+            segments=_transcript_segments(session, recording.id, transcript),
+        )
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}/transcript/corrections",
+        response_model=TranscriptResponse,
+    )
+    def correct_transcript_segment(
+        workspace_id: str,
+        recording_id: str,
+        payload: TranscriptCorrectionRequest,
+        session: Session = Depends(get_session),
+    ) -> TranscriptResponse:
+        recording = session.get(RecordingModel, recording_id)
+        if recording is None or recording.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        transcript = _recording_transcript(session, recording)
+        segment = session.get(SegmentModel, payload.segment_id)
+        if (
+            transcript is None
+            or segment is None
+            or segment.transcript_id != transcript.id
+        ):
+            raise HTTPException(status_code=404, detail="Transcript segment not found")
+        existing_count = session.scalar(
+            select(func.count(TranscriptCorrectionModel.id)).where(
+                TranscriptCorrectionModel.recording_id == recording_id
+            )
+        )
+        session.add(
+            TranscriptCorrectionModel(
+                id=f"correction-{recording_id}-{int(existing_count or 0) + 1}",
+                recording_id=recording_id,
+                segment_id=segment.id,
+                original_text=segment.raw_text,
+                corrected_text=payload.corrected_text,
+                editor=payload.editor,
+                created_at=datetime.now().astimezone(),
+            )
+        )
+        session.commit()
+        return TranscriptResponse(
+            recording=_recording_response(recording),
+            transcript_id=transcript.id,
+            segments=_transcript_segments(session, recording.id, transcript),
         )
 
     @app.get(
@@ -438,6 +713,60 @@ def _proposal_response(
             for link in proposal.evidence_links
         ],
     )
+
+
+def _recording_response(recording: RecordingModel) -> RecordingResponse:
+    return RecordingResponse(
+        id=recording.id,
+        meeting_id=recording.meeting_id,
+        original_filename=recording.original_filename,
+        media_type=recording.media_type,
+        size_bytes=recording.size_bytes,
+        duration_ms=recording.duration_ms,
+        content_sha256=recording.content_sha256,
+        consent_confirmed=recording.consent_confirmed,
+        status=recording.status,
+        retention_until=recording.retention_until,
+    )
+
+
+def _recording_transcript(
+    session: Session, recording: RecordingModel
+) -> TranscriptModel | None:
+    return session.scalar(
+        select(TranscriptModel)
+        .where(TranscriptModel.meeting_id == recording.meeting_id)
+        .where(TranscriptModel.source_type == "audio")
+        .order_by(TranscriptModel.version.desc())
+    )
+
+
+def _transcript_segments(
+    session: Session, recording_id: str, transcript: TranscriptModel
+) -> list[Segment]:
+    corrections = session.scalars(
+        select(TranscriptCorrectionModel)
+        .where(TranscriptCorrectionModel.recording_id == recording_id)
+        .order_by(TranscriptCorrectionModel.created_at, TranscriptCorrectionModel.id)
+    ).all()
+    latest_text: dict[str, str] = {}
+    for correction in corrections:
+        latest_text[correction.segment_id] = correction.corrected_text
+    return [
+        Segment(
+            id=segment.id,
+            speaker=(
+                segment.speaker_person.display_name
+                if segment.speaker_person
+                else "Unknown"
+            ),
+            raw_text=latest_text.get(segment.id, segment.raw_text),
+            line_number=segment.line_number,
+            timestamp_ms=segment.timestamp_ms,
+            end_timestamp_ms=segment.end_timestamp_ms,
+        )
+        for segment in transcript.segments
+    ]
 
 
 def _timeline_event_response(event: CommitmentEventModel) -> TimelineEventResponse:

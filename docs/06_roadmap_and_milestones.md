@@ -73,7 +73,7 @@ golden evaluation covers the documented supported and partial questions without
 inventing decisions, ownership, or causal claims. Optional model-generated
 explanations remain deferred.
 
-## Milestone 5 - Actual recording support
+## Milestone 5 - Actual recording support - In progress
 
 - Import audio with file size/duration limits, locally transcribe with faster-whisper.
 - Preserve segment timestamps and map source viewer to audio playback.
@@ -81,6 +81,14 @@ explanations remain deferred.
 - Consent/recording disclosure, retention policy, user deletion controls.
 
 **Definition of done:** a short authorized sample recording produces editable transcript text with timestamps; unsupported voices/speakers stay unlabeled.
+
+**Implemented so far:** consent-gated local audio import with size, type, and
+duration limits; hashed local storage; idempotent recording metadata; a fixture
+transcription provider; an optional faster-whisper adapter; and timestamped
+transcript segments with unknown speakers. Audio playback, timestamp navigation,
+and append-only transcript corrections are also implemented. Retention metadata,
+explicit confirmed deletion, and an injected-only remote transcription boundary
+are implemented. Speaker diarization remains intentionally deferred.
 
 ## Milestone 6 - Review-before-action integration
 

@@ -55,6 +55,33 @@ class MeetingModel(Base):
     transcripts: Mapped[list["TranscriptModel"]] = relationship(
         back_populates="meeting", cascade="all, delete-orphan"
     )
+    recordings: Mapped[list["RecordingModel"]] = relationship(
+        back_populates="meeting", cascade="all, delete-orphan"
+    )
+
+
+class RecordingModel(Base):
+    __tablename__ = "recordings"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    meeting_id: Mapped[str] = mapped_column(
+        ForeignKey("meetings.id"), nullable=False, index=True
+    )
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
+    consent_confirmed: Mapped[bool] = mapped_column(nullable=False)
+    status: Mapped[str] = mapped_column(String(50), nullable=False)
+    retention_until: Mapped[datetime | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    meeting: Mapped[MeetingModel] = relationship(back_populates="recordings")
 
 
 class TranscriptModel(Base):
@@ -88,11 +115,31 @@ class SegmentModel(Base):
     raw_text: Mapped[str] = mapped_column(Text, nullable=False)
     line_number: Mapped[int] = mapped_column(Integer, nullable=False)
     timestamp_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_timestamp_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     transcript: Mapped[TranscriptModel] = relationship(back_populates="segments")
     speaker_person: Mapped[PersonModel | None] = relationship(
         back_populates="segments"
     )
+
+
+class TranscriptCorrectionModel(Base):
+    __tablename__ = "transcript_corrections"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    recording_id: Mapped[str] = mapped_column(
+        ForeignKey("recordings.id"), nullable=False, index=True
+    )
+    segment_id: Mapped[str] = mapped_column(
+        ForeignKey("segments.id"), nullable=False, index=True
+    )
+    original_text: Mapped[str] = mapped_column(Text, nullable=False)
+    corrected_text: Mapped[str] = mapped_column(Text, nullable=False)
+    editor: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    recording: Mapped["RecordingModel"] = relationship()
+    segment: Mapped[SegmentModel] = relationship()
 
 
 class TopicModel(Base):

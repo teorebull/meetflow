@@ -15,6 +15,7 @@ class Segment(BaseModel):
     raw_text: str
     line_number: int
     timestamp_ms: int
+    end_timestamp_ms: int | None = None
 
 
 class Meeting(BaseModel):

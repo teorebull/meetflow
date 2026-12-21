@@ -5,6 +5,9 @@ import type {
   ExtractionProposalListResponse,
   EvidenceSegment,
   PersonTimeline,
+  Recording,
+  RecordingListResponse,
+  TranscriptResponse,
   TopicTimeline,
   MeetingListResponse,
   QuestionResponse,
@@ -27,6 +30,87 @@ export async function fetchWorkspaceMeetings(
     throw new Error(`Unable to load meetings (${response.status})`);
   }
   return (await response.json()) as MeetingListResponse;
+}
+
+export async function fetchRecordings(
+  workspaceId: string,
+): Promise<RecordingListResponse> {
+  const response = await fetch(`/api/v1/workspaces/${workspaceId}/recordings`);
+  if (!response.ok) {
+    throw new Error(`Unable to load recordings (${response.status})`);
+  }
+  return (await response.json()) as RecordingListResponse;
+}
+
+export async function fetchRecordingTranscript(
+  workspaceId: string,
+  recordingId: string,
+): Promise<TranscriptResponse> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/recordings/${recordingId}/transcript`,
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to load transcript (${response.status})`);
+  }
+  return (await response.json()) as TranscriptResponse;
+}
+
+export async function correctTranscriptSegment(
+  workspaceId: string,
+  recordingId: string,
+  segmentId: string,
+  correctedText: string,
+): Promise<TranscriptResponse> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/recordings/${recordingId}/transcript/corrections`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        segment_id: segmentId,
+        corrected_text: correctedText,
+        editor: "local-user",
+      }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to correct transcript (${response.status})`);
+  }
+  return (await response.json()) as TranscriptResponse;
+}
+
+export async function setRecordingRetention(
+  workspaceId: string,
+  recordingId: string,
+  retentionUntil: string | null,
+): Promise<Recording> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/recordings/${recordingId}/retention`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        retention_until: retentionUntil,
+      }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to update retention (${response.status})`);
+  }
+  return (await response.json()) as Recording;
+}
+
+export async function deleteRecording(
+  workspaceId: string,
+  recordingId: string,
+): Promise<void> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/recordings/${recordingId}?confirm=true`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to delete recording (${response.status})`);
+  }
 }
 
 export async function fetchPaginationTimeline(): Promise<CommitmentTimeline> {
