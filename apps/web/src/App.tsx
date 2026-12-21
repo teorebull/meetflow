@@ -7,17 +7,22 @@ import {
   fetchDemoMeeting,
   fetchEvidenceSegment,
   fetchPaginationTimeline,
+  fetchModelStatus,
+  fetchOllamaModels,
   fetchProjectActions,
   fetchRecordingTranscript,
   fetchRecordings,
   fetchPersonTimeline,
   fetchProposals,
   fetchTopicTimeline,
+  fetchWorkspaceOverview,
   fetchWorkspaceMeetings,
   reviewProposal,
   setProjectActionStatus,
   setRecordingRetention,
   searchSegments,
+  transcribeRecording,
+  uploadRecording,
   updateProjectAction,
 } from "./api";
 import type {
@@ -30,8 +35,11 @@ import type {
   TopicTimeline,
   MeetingSummary,
   QuestionResponse,
+  ModelStatusResponse,
+  OllamaModel,
   Recording,
   TranscriptResponse,
+  WorkspaceOverview,
 } from "./types";
 
 import "./styles.css";
@@ -44,17 +52,33 @@ export function App() {
   const [editingAudioSegmentId, setEditingAudioSegmentId] = useState<string | null>(null);
   const [audioCorrection, setAudioCorrection] = useState("");
   const [retentionDate, setRetentionDate] = useState("");
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [audioTitle, setAudioTitle] = useState("");
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [transcriptionProvider, setTranscriptionProvider] = useState<
+    "fixture" | "faster-whisper"
+  >("faster-whisper");
+  const [isUploadingAudio, setIsUploadingAudio] = useState(false);
+  const [transcribingRecordingId, setTranscribingRecordingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastLoadAttempt = useRef<number | null>(null);
   const [timeline, setTimeline] = useState<CommitmentTimeline | null>(null);
   const [personTimeline, setPersonTimeline] = useState<PersonTimeline | null>(null);
   const [topicTimeline, setTopicTimeline] = useState<TopicTimeline | null>(null);
+  const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [question, setQuestion] = useState("What did Anna originally promise?");
   const [answer, setAnswer] = useState<QuestionResponse | null>(null);
+  const [modelProvider, setModelProvider] = useState<"fixture" | "ollama">("fixture");
+  const [selectedModel, setSelectedModel] = useState("");
+  const [ollamaModels, setOllamaModels] = useState<OllamaModel[]>([]);
+  const [modelStatus, setModelStatus] = useState<ModelStatusResponse | null>(null);
   const [resolvedEvidence, setResolvedEvidence] = useState<EvidenceSegment | null>(null);
   const [searchText, setSearchText] = useState("");
   const [searchResults, setSearchResults] = useState<EvidenceSegment[]>([]);
   const [proposals, setProposals] = useState<ExtractionProposal[]>([]);
+  const [reviewFilter, setReviewFilter] = useState<"pending" | "proposed" | "needs_review" | "accepted" | "rejected" | "all">("pending");
   const [actions, setActions] = useState<ProjectAction[]>([]);
   const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
   const [editingActionId, setEditingActionId] = useState<string | null>(null);
@@ -62,9 +86,17 @@ export function App() {
   const [actionOwnerDraft, setActionOwnerDraft] = useState("");
   const [actionDueDateDraft, setActionDueDateDraft] = useState("");
   const [isAsking, setIsAsking] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [reviewingProposalId, setReviewingProposalId] = useState<string | null>(null);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (lastLoadAttempt.current === loadAttempt) return;
+    lastLoadAttempt.current = loadAttempt;
+    setIsLoading(true);
+    setError(null);
     fetchDemoMeeting()
       .then((meeting) => {
         setData(meeting);
@@ -72,18 +104,20 @@ export function App() {
           fetchPaginationTimeline(),
           fetchWorkspaceMeetings(meeting.workspace.id),
           fetchRecordings(meeting.workspace.id),
-          fetchProposals(meeting.workspace.id),
+          fetchProposals(meeting.workspace.id, true),
           fetchProjectActions(meeting.workspace.id),
+          fetchWorkspaceOverview(meeting.workspace.id),
           fetchPersonTimeline(meeting.workspace.id, "project-alpha:person:anna"),
           fetchTopicTimeline(meeting.workspace.id, "api-pagination"),
         ]);
       })
-      .then(async ([commitmentTimeline, meetingList, recordingList, proposalList, actionList, person, topic]) => {
+      .then(async ([commitmentTimeline, meetingList, recordingList, proposalList, actionList, workspaceOverview, person, topic]) => {
         setTimeline(commitmentTimeline);
         setMeetings(meetingList.meetings);
         setRecordings(recordingList.recordings);
         setProposals(proposalList.proposals);
         setActions(actionList.actions);
+        setOverview(workspaceOverview);
         setPersonTimeline(person);
         setTopicTimeline(topic);
         if (recordingList.recordings[0]?.status === "transcribed") {
@@ -99,6 +133,28 @@ export function App() {
         setError(
           reason instanceof Error ? reason.message : "Unable to load MeetFlow demo",
         );
+      })
+      .finally(() => setIsLoading(false));
+  }, [loadAttempt]);
+
+  useEffect(() => {
+    Promise.all([fetchModelStatus(), fetchOllamaModels()])
+      .then(([status, modelList]) => {
+        setModelStatus(status);
+        setOllamaModels(modelList.models);
+        if (status.provider === "ollama" || status.provider === "fixture") {
+          setModelProvider(status.provider);
+        }
+        setSelectedModel(status.selected_model ?? modelList.models[0]?.name ?? "");
+      })
+      .catch((reason: unknown) => {
+        setModelStatus({
+          provider: "fixture",
+          ollama_url: "http://127.0.0.1:11434",
+          ollama_available: false,
+          selected_model: null,
+          error: reason instanceof Error ? reason.message : "Unable to load model status",
+        });
       });
   }, []);
 
@@ -108,7 +164,14 @@ export function App() {
     setIsAsking(true);
     setError(null);
     try {
-      setAnswer(await askQuestion(data.workspace.id, question));
+      setAnswer(
+        await askQuestion(data.workspace.id, question, {
+          provider: modelProvider,
+          ...(modelProvider === "ollama" && selectedModel
+            ? { model: selectedModel }
+            : {}),
+        }),
+      );
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Unable to answer question");
     } finally {
@@ -153,6 +216,80 @@ export function App() {
     }
   }
 
+  function readAudioDuration(file: File): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
+      const audio = new Audio();
+      audio.onloadedmetadata = () => {
+        URL.revokeObjectURL(objectUrl);
+        if (!Number.isFinite(audio.duration) || audio.duration <= 0) {
+          reject(new Error("Unable to read the audio duration"));
+          return;
+        }
+        resolve(Math.round(audio.duration * 1000));
+      };
+      audio.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error("Unable to read the audio metadata"));
+      };
+      audio.src = objectUrl;
+    });
+  }
+
+  async function handleAudioUpload(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!data || !audioFile || !consentConfirmed) return;
+    setError(null);
+    setIsUploadingAudio(true);
+    try {
+      const durationMs = await readAudioDuration(audioFile);
+      const recording = await uploadRecording(data.workspace.id, audioFile, {
+        meetingId: `audio-${Date.now()}`,
+        title: audioTitle.trim() || audioFile.name,
+        startedAt: new Date().toISOString(),
+        timezone: "UTC",
+        durationMs,
+      });
+      setRecordings((current) => {
+        const existing = current.some((item) => item.id === recording.id);
+        return existing
+          ? current.map((item) => (item.id === recording.id ? recording : item))
+          : [...current, recording];
+      });
+      setAudioFile(null);
+      setAudioTitle("");
+      setConsentConfirmed(false);
+      if (audioFileInputRef.current) audioFileInputRef.current.value = "";
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to upload recording");
+    } finally {
+      setIsUploadingAudio(false);
+    }
+  }
+
+  async function handleRecordingTranscription(recording: Recording) {
+    if (!data) return;
+    setError(null);
+    setTranscribingRecordingId(recording.id);
+    try {
+      const transcript = await transcribeRecording(
+        data.workspace.id,
+        recording.id,
+        transcriptionProvider,
+      );
+      setRecordingTranscript(transcript);
+      setRecordings((current) =>
+        current.map((item) =>
+          item.id === transcript.recording.id ? transcript.recording : item,
+        ),
+      );
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to transcribe recording");
+    } finally {
+      setTranscribingRecordingId(null);
+    }
+  }
+
   async function saveRetention() {
     if (!data || !recordingTranscript) return;
     try {
@@ -193,6 +330,7 @@ export function App() {
   ) {
     if (!data) return;
     setError(null);
+    setReviewingProposalId(proposal.id);
     try {
       const reviewed = await reviewProposal(
         data.workspace.id,
@@ -200,17 +338,16 @@ export function App() {
         action,
         action === "edit" ? proposal : undefined,
       );
-      if (reviewed.review_state === "accepted" || reviewed.review_state === "rejected") {
-        setProposals((current) => current.filter((item) => item.id !== proposal.id));
-      } else {
-        setProposals((current) =>
-          current.map((item) => (item.id === reviewed.id ? reviewed : item)),
-        );
-      }
+      setProposals((current) =>
+        current.map((item) => (item.id === reviewed.id ? reviewed : item)),
+      );
       setActions((await fetchProjectActions(data.workspace.id)).actions);
+      setOverview(await fetchWorkspaceOverview(data.workspace.id));
       setEditingProposalId(null);
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Unable to review proposal");
+    } finally {
+      setReviewingProposalId(null);
     }
   }
 
@@ -224,6 +361,7 @@ export function App() {
   async function saveActionEdit(action: ProjectAction) {
     if (!data || !actionTitleDraft.trim()) return;
     setError(null);
+    setBusyActionId(action.id);
     try {
       const updated = await updateProjectAction(data.workspace.id, action.id, {
         title: actionTitleDraft.trim(),
@@ -233,9 +371,12 @@ export function App() {
       setActions((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
+      setOverview(await fetchWorkspaceOverview(data.workspace.id));
       setEditingActionId(null);
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Unable to update project action");
+    } finally {
+      setBusyActionId(null);
     }
   }
 
@@ -245,22 +386,35 @@ export function App() {
   ) {
     if (!data) return;
     setError(null);
+    setBusyActionId(action.id);
     try {
       const updated = await setProjectActionStatus(data.workspace.id, action.id, status);
       setActions((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
+      setOverview(await fetchWorkspaceOverview(data.workspace.id));
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Unable to change project action status");
+    } finally {
+      setBusyActionId(null);
     }
   }
 
-  if (error) {
-    return <main className="page"><p className="error">{error}</p></main>;
+  if (isLoading) {
+    return <main className="page"><p className="loading-state">Loading synthetic workspace…</p></main>;
   }
 
   if (!data || !timeline) {
-    return <main className="page"><p>Loading demo meeting…</p></main>;
+    return (
+      <main className="page">
+        <div className="error-banner" role="alert">
+          <p>{error ?? "The workspace could not be loaded."}</p>
+          <button type="button" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+            Try again
+          </button>
+        </div>
+      </main>
+    );
   }
 
   const { meeting } = data;
@@ -271,64 +425,123 @@ export function App() {
     .flatMap((event) => event.evidence)
     .find((evidence) => evidence.segment_id === selectedSegmentId);
   const selectedSegment = selectedTimelineEvidence ?? selectedDemoSegment;
+  const pendingProposalCount = proposals.filter(
+    (proposal) => proposal.review_state === "proposed" || proposal.review_state === "needs_review",
+  ).length;
+  const visibleProposals = proposals.filter((proposal) => {
+    if (reviewFilter === "all") return true;
+    if (reviewFilter === "pending") {
+      return proposal.review_state === "proposed" || proposal.review_state === "needs_review";
+    }
+    return proposal.review_state === reviewFilter;
+  });
   return (
-    <main className="page">
-      <header>
-        <p className="eyebrow">MeetFlow · Milestone 3 timelines</p>
-        <h1>{data.workspace.name}</h1>
-        <p className="intro">A source-first view of the synthetic meeting record.</p>
-      </header>
+    <div className="app-shell">
+      <aside className="sidebar" aria-label="Primary navigation">
+        <div className="brand-mark">
+          <span className="brand-icon" aria-hidden="true">∿</span>
+          <span>MeetFlow</span>
+        </div>
+        <label className="workspace-picker">
+          <span>Workspace</span>
+          <select aria-label="Current workspace" defaultValue={data.workspace.id}>
+            <option value={data.workspace.id}>{data.workspace.name}</option>
+          </select>
+        </label>
+        <nav className="sidebar-nav">
+          <a className="nav-link active" href="#overview">⌂ <span>Overview</span></a>
+          <a className="nav-link" href="#meetings">▣ <span>Meetings</span><strong>{meetings.length}</strong></a>
+          <a className="nav-link" href="#commitments">✓ <span>Commitments</span></a>
+          <a className="nav-link" href="#commitments">◇ <span>Decisions</span></a>
+          <a className="nav-link" href="#ask-title">✦ <span>Ask MeetFlow</span></a>
+          <a className="nav-link" href="#review-center">▤ <span>Review Center</span><strong>{pendingProposalCount}</strong></a>
+        </nav>
+        <div className="sidebar-footer">
+          <span className="avatar">TR</span>
+          <span><strong>Teo Rebull</strong><small>Local workspace</small></span>
+        </div>
+      </aside>
 
-      <section className="card" aria-labelledby="ask-title">
-        <p className="eyebrow">Ask MeetFlow</p>
-        <h2 id="ask-title">What does the accepted history establish?</h2>
-        <form className="question-form" onSubmit={handleAsk}>
-          <label htmlFor="question">Question</label>
-          <div className="question-controls">
-            <input
-              id="question"
-              onChange={(event) => setQuestion(event.target.value)}
-              value={question}
-            />
-            <button disabled={isAsking} type="submit">
-              {isAsking ? "Checking…" : "Ask"}
-            </button>
+      <main className="page dashboard-page" id="overview">
+        <header className="app-header">
+          <div>
+            <p className="eyebrow">Project workspace</p>
+            <h1>Good evening, Teo <span aria-hidden="true">👋</span></h1>
+            <p className="intro">Here’s the latest from {data.workspace.name}.</p>
           </div>
-        </form>
-        {answer && (
-          <div className="answer" aria-live="polite">
-            <p className="answer-status">{answer.answer_status}</p>
-            {answer.sentences.map((sentence) => (
-              <article className="answer-sentence" key={sentence.text}>
-                <p>{sentence.text}</p>
-                {sentence.evidence_segment_ids.map((segmentId) => (
-                  <button
-                    className="evidence-button"
-                    key={segmentId}
-                    onClick={() => void openEvidence(segmentId)}
-                    type="button"
-                  >
-                    Cite {segmentId}
-                  </button>
-                ))}
-              </article>
-            ))}
-            {answer.limitations.map((limitation) => (
-              <p className="metadata" key={limitation}>{limitation}</p>
-            ))}
+          <div className="header-context">
+            <span className="date-range">⌑ Last 14 days</span>
+            <span className="local-badge">Synthetic demo</span>
           </div>
-        )}
-        {resolvedEvidence && (
-          <aside className="source-panel" aria-live="polite">
-            <p className="eyebrow">Resolved citation</p>
-            <strong>
-              {resolvedEvidence.meeting_title} · {resolvedEvidence.segment_id} · {resolvedEvidence.speaker}
-            </strong>
-            <blockquote>{resolvedEvidence.raw_text}</blockquote>
-          </aside>
-        )}
-      </section>
+        </header>
 
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)}>Dismiss</button>
+        </div>
+      )}
+
+      {overview && (
+        <>
+          <section className="overview-cards" aria-label="Workspace summary">
+            <article className="summary-card">
+              <span className="summary-icon blue">▣</span>
+              <div><span>Meetings</span><strong>{overview.meeting_count}</strong><small>Imported in this workspace</small></div>
+            </article>
+            <article className="summary-card">
+              <span className="summary-icon green">✓</span>
+              <div><span>Active commitments</span><strong>{overview.active_commitment_count}</strong><small>Current project work</small></div>
+            </article>
+            <article className="summary-card">
+              <span className="summary-icon purple">◇</span>
+              <div><span>Open decisions</span><strong>{overview.open_decision_count}</strong><small>Accepted decision actions</small></div>
+            </article>
+            <article className="summary-card warning-card">
+              <span className="summary-icon amber">!</span>
+              <div><span>Requires review</span><strong>{overview.review_count}</strong><small>{overview.review_count > 0 ? "Evidence needs attention" : "Queue is clear"}</small></div>
+            </article>
+          </section>
+
+          <section className="dashboard-panels" aria-label="Workspace activity">
+            <article className="card dashboard-panel">
+              <div className="panel-heading"><div><p className="eyebrow">Recent activity</p><h2>Project history</h2></div><a href="#commitments">View all →</a></div>
+              {overview.recent_activity.length === 0 ? (
+                <p className="empty-state">No accepted activity yet.</p>
+              ) : (
+                <div className="activity-list">
+                  {overview.recent_activity.slice(0, 5).map((activity) => (
+                    <div className="activity-item" key={activity.id}>
+                      <span className="activity-dot" aria-hidden="true">✓</span>
+                      <div><strong>{activity.title}</strong><span>{activity.detail}</span></div>
+                      <time dateTime={activity.occurred_at}>{new Date(activity.occurred_at).toLocaleDateString()}</time>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </article>
+            <article className="card dashboard-panel">
+              <div className="panel-heading"><div><p className="eyebrow">Upcoming work</p><h2>Internal actions</h2></div><a href="#review-center">Review →</a></div>
+              {overview.upcoming_actions.length === 0 ? (
+                <p className="empty-state">Accept a proposal to create upcoming work.</p>
+              ) : (
+                <div className="upcoming-list">
+                  {overview.upcoming_actions.map((action) => (
+                    <div className="upcoming-item" key={action.id}>
+                      <span className="upcoming-dot" aria-hidden="true" />
+                      <div><strong>{action.title}</strong><span>{action.owner_name ?? "Unknown owner"}</span></div>
+                      <time>{action.due_date ?? "No deadline"}</time>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </article>
+          </section>
+        </>
+      )}
+
+      <div className="workspace-content">
+        <div className="primary-content">
       <section className="card" aria-labelledby="search-title">
         <p className="eyebrow">Transcript search</p>
         <h2 id="search-title">Find exact meeting text</h2>
@@ -355,9 +568,12 @@ export function App() {
             <span>{result.raw_text}</span>
           </button>
         ))}
+        {searchText && searchResults.length === 0 && (
+          <p className="empty-state">No exact transcript segments matched “{searchText}”.</p>
+        )}
       </section>
 
-      <section className="card" aria-labelledby="meeting-list-title">
+      <section className="card" id="meetings" aria-labelledby="meeting-list-title">
         <p className="eyebrow">Project Alpha source meetings</p>
         <h2 id="meeting-list-title">{meetings.length} imported meetings</h2>
         <ol>
@@ -367,6 +583,94 @@ export function App() {
             </li>
           ))}
         </ol>
+      </section>
+
+      <section className="card audio-import-card" aria-labelledby="audio-import-title">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Audio recordings</p>
+            <h2 id="audio-import-title">Upload a meeting recording</h2>
+          </div>
+          <span className="local-badge">Local processing</span>
+        </div>
+        <form className="audio-upload-form" onSubmit={handleAudioUpload}>
+          <label>
+            Audio file
+            <input
+              ref={audioFileInputRef}
+              accept="audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/ogg,audio/webm"
+              type="file"
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                setAudioFile(file);
+                setAudioTitle(file ? file.name.replace(/\.[^/.]+$/, "") : "");
+              }}
+            />
+          </label>
+          <label>
+            Meeting title
+            <input
+              placeholder="Weekly project meeting"
+              value={audioTitle}
+              onChange={(event) => setAudioTitle(event.target.value)}
+            />
+          </label>
+          <label className="consent-check">
+            <input
+              checked={consentConfirmed}
+              type="checkbox"
+              onChange={(event) => setConsentConfirmed(event.target.checked)}
+            />
+            I confirm this recording is authorized for local processing.
+          </label>
+          <button
+            className="primary-button"
+            disabled={!audioFile || !consentConfirmed || isUploadingAudio}
+            type="submit"
+          >
+            {isUploadingAudio ? "Uploading…" : "Upload recording"}
+          </button>
+        </form>
+        <div className="recording-list">
+          {recordings.length === 0 ? (
+            <p className="empty-state">No recordings uploaded yet.</p>
+          ) : (
+            recordings.map((recording) => (
+              <div className="recording-row" key={recording.id}>
+                <div>
+                  <strong>{recording.original_filename}</strong>
+                  <span>{Math.round(recording.duration_ms / 1000)}s · {recording.status}</span>
+                </div>
+                <label className="provider-select">
+                  <span className="sr-only">Transcription provider</span>
+                  <select
+                    value={transcriptionProvider}
+                    onChange={(event) =>
+                      setTranscriptionProvider(
+                        event.target.value as "fixture" | "faster-whisper",
+                      )
+                    }
+                  >
+                    <option value="faster-whisper">Local Whisper</option>
+                    <option value="fixture">Fixture demo</option>
+                  </select>
+                </label>
+                <button
+                  className="secondary-button"
+                  disabled={transcribingRecordingId === recording.id}
+                  type="button"
+                  onClick={() => void handleRecordingTranscription(recording)}
+                >
+                  {transcribingRecordingId === recording.id
+                    ? "Transcribing…"
+                    : recording.status === "transcribed"
+                      ? "Open transcript"
+                      : "Transcribe"}
+                </button>
+              </div>
+            ))
+          )}
+        </div>
       </section>
 
       {recordingTranscript && (
@@ -433,12 +737,52 @@ export function App() {
         </section>
       )}
 
-      <section className="card" aria-labelledby="review-title">
-        <p className="eyebrow">Human review</p>
-        <h2 id="review-title">{proposals.length} proposals need review</h2>
-        {proposals.length === 0 && <p className="metadata">The review queue is clear.</p>}
+      {!recordingTranscript && (
+        <section className="card empty-card" aria-labelledby="recording-empty-title">
+          <p className="eyebrow">Audio recordings</p>
+          <h2 id="recording-empty-title">No transcribed recording selected</h2>
+          <p className="empty-state">
+            {recordings.length === 0
+              ? "Import an authorized recording to see playback and timestamped transcript text here."
+              : "The available recordings do not have a completed transcript yet."}
+          </p>
+        </section>
+      )}
+
+      <section className="card" id="review-center" aria-labelledby="review-title">
+        <div className="review-heading">
+          <div>
+            <p className="eyebrow">Review Center</p>
+            <h2 id="review-title">{pendingProposalCount} proposals need review</h2>
+          </div>
+          <span className="review-count">{proposals.length} total</span>
+        </div>
+        <div className="review-filters" role="group" aria-label="Review filters">
+          {([
+            ["pending", `Needs review (${pendingProposalCount})`],
+            ["proposed", "Proposed"],
+            ["needs_review", "Needs review"],
+            ["accepted", "Accepted"],
+            ["rejected", "Rejected"],
+            ["all", "All"],
+          ] as const).map(([value, label]) => (
+            <button
+              className={reviewFilter === value ? "filter-button selected" : "filter-button"}
+              key={value}
+              type="button"
+              onClick={() => setReviewFilter(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {visibleProposals.length === 0 && (
+          <p className="metadata">
+            {reviewFilter === "pending" ? "The review queue is clear." : "No proposals match this filter."}
+          </p>
+        )}
         <div className="proposal-list">
-          {proposals.map((proposal) => (
+          {visibleProposals.map((proposal) => (
             <article className="proposal" key={proposal.id}>
               <div className="event-heading">
                 <strong>{proposal.kind.replaceAll("_", " ")}</strong>
@@ -487,14 +831,26 @@ export function App() {
                 </label>
               )}
               <div className="proposal-actions">
-                <button type="button" onClick={() => handleProposalReview(proposal, "accept")}>
-                  Accept
+                <button
+                  disabled={reviewingProposalId === proposal.id}
+                  type="button"
+                  onClick={() => void handleProposalReview(proposal, "accept")}
+                >
+                  {reviewingProposalId === proposal.id ? "Saving…" : "Accept"}
                 </button>
-                <button type="button" onClick={() => handleProposalReview(proposal, "reject")}>
+                <button
+                  disabled={reviewingProposalId === proposal.id}
+                  type="button"
+                  onClick={() => void handleProposalReview(proposal, "reject")}
+                >
                   Reject
                 </button>
                 {editingProposalId === proposal.id ? (
-                  <button type="button" onClick={() => handleProposalReview(proposal, "edit")}>
+                  <button
+                    disabled={reviewingProposalId === proposal.id}
+                    type="button"
+                    onClick={() => void handleProposalReview(proposal, "edit")}
+                  >
                     Save correction
                   </button>
                 ) : (
@@ -546,6 +902,7 @@ export function App() {
                 <label>
                   Status
                   <select
+                    disabled={busyActionId === action.id}
                     value={action.status}
                     onChange={(event) =>
                       void changeActionStatus(action, event.target.value as ProjectAction["status"])
@@ -558,9 +915,21 @@ export function App() {
                   </select>
                 </label>
                 {editingActionId === action.id ? (
-                  <button type="button" onClick={() => void saveActionEdit(action)}>Save action</button>
+                  <button
+                    disabled={busyActionId === action.id}
+                    type="button"
+                    onClick={() => void saveActionEdit(action)}
+                  >
+                    {busyActionId === action.id ? "Saving…" : "Save action"}
+                  </button>
                 ) : (
-                  <button type="button" onClick={() => beginActionEdit(action)}>Edit action</button>
+                  <button
+                    disabled={busyActionId === action.id}
+                    type="button"
+                    onClick={() => beginActionEdit(action)}
+                  >
+                    Edit action
+                  </button>
                 )}
               </div>
               <div className="proposal-evidence">
@@ -585,7 +954,7 @@ export function App() {
         </div>
       </section>
 
-      <section className="card" aria-labelledby="meeting-title">
+      <section className="card" id="meetings-detail" aria-labelledby="meeting-title">
         <h2 id="meeting-title">{meeting.title}</h2>
         <p className="metadata">
           {new Date(meeting.started_at).toLocaleString()} · {meeting.timezone} · {meeting.id}
@@ -601,12 +970,15 @@ export function App() {
         </div>
       </section>
 
-      <section className="card" aria-labelledby="timeline-title">
+      <section className="card featured-commitment" id="commitments" aria-labelledby="timeline-title">
         <p className="eyebrow">Accepted timeline</p>
         <h2 id="timeline-title">{timeline.topic_label}</h2>
-        <p className="metadata">
-          {timeline.current_owner_name ?? "Unknown owner"} · due {timeline.current_due_date ?? "unknown"} · {timeline.current_status}
-        </p>
+        <div className="commitment-facts">
+          <span><small>Owner</small><strong>{timeline.current_owner_name ?? "Unknown owner"}</strong></span>
+          <span><small>Due date</small><strong>{timeline.current_due_date ?? "Unknown"}</strong></span>
+          <span><small>Status</small><strong>{timeline.current_status}</strong></span>
+          <span><small>Events</small><strong>{timeline.events.length} linked</strong></span>
+        </div>
         <div className="timeline">
           {timeline.events.map((event) => (
             <article className="timeline-event" key={event.id}>
@@ -679,6 +1051,119 @@ export function App() {
           </article>
         </section>
       )}
-    </main>
+        </div>
+
+        <aside className="ask-rail card" aria-labelledby="ask-title">
+          <div className="ask-rail-heading">
+            <div>
+              <p className="eyebrow">Ask MeetFlow</p>
+              <h2 id="ask-title">Project answers</h2>
+            </div>
+            <span className="sparkle" aria-hidden="true">✦</span>
+          </div>
+          <div className="suggested-questions" aria-label="Suggested questions">
+            {[
+              "Why was the API release delayed?",
+              "What did Anna originally promise?",
+              "What changed between meetings two and four?",
+            ].map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                onClick={() => setQuestion(suggestion)}
+              >
+                {suggestion}
+              </button>
+            ))}
+          </div>
+          <div className="model-controls">
+            <label>
+              Answer provider
+              <select
+                value={modelProvider}
+                onChange={(event) =>
+                  setModelProvider(event.target.value as "fixture" | "ollama")
+                }
+              >
+                <option value="fixture">Fixture (deterministic)</option>
+                <option value="ollama">Ollama (local)</option>
+              </select>
+            </label>
+            {modelProvider === "ollama" && (
+              <label>
+                Ollama model
+                <select
+                  disabled={!modelStatus?.ollama_available || ollamaModels.length === 0}
+                  value={selectedModel}
+                  onChange={(event) => setSelectedModel(event.target.value)}
+                >
+                  {ollamaModels.length === 0 ? (
+                    <option value="">No installed models</option>
+                  ) : (
+                    ollamaModels.map((model) => (
+                      <option key={model.name} value={model.name}>{model.name}</option>
+                    ))
+                  )}
+                </select>
+              </label>
+            )}
+            <p className={modelStatus?.ollama_available ? "model-status available" : "model-status"}>
+              {modelStatus?.ollama_available
+                ? `Ollama available · ${ollamaModels.length} installed model${ollamaModels.length === 1 ? "" : "s"}`
+                : `Ollama unavailable${modelStatus?.error ? ` · ${modelStatus.error}` : ""}`}
+            </p>
+          </div>
+          <form className="question-form" onSubmit={handleAsk}>
+            <label htmlFor="question">Ask about meetings, commitments, or decisions</label>
+            <div className="question-controls">
+              <input
+                id="question"
+                onChange={(event) => setQuestion(event.target.value)}
+                placeholder="Ask a source-backed question…"
+                value={question}
+              />
+              <button disabled={isAsking} type="submit" aria-label="Ask MeetFlow">
+                {isAsking ? "…" : "➤"}
+              </button>
+            </div>
+          </form>
+          {answer && (
+            <div className="answer" aria-live="polite">
+              <p className="answer-status">{answer.answer_status}</p>
+              {answer.sentences.map((sentence) => (
+                <article className="answer-sentence" key={sentence.text}>
+                  <p>{sentence.text}</p>
+                  <div className="evidence-links">
+                    {sentence.evidence_segment_ids.map((segmentId) => (
+                      <button
+                        className="evidence-button"
+                        key={segmentId}
+                        onClick={() => void openEvidence(segmentId)}
+                        type="button"
+                      >
+                        Source {segmentId}
+                      </button>
+                    ))}
+                  </div>
+                </article>
+              ))}
+              {answer.limitations.map((limitation) => (
+                <p className="metadata" key={limitation}>{limitation}</p>
+              ))}
+            </div>
+          )}
+          {resolvedEvidence && (
+            <details className="source-panel" open>
+              <summary>Resolved source</summary>
+              <strong>
+                {resolvedEvidence.meeting_title} · {resolvedEvidence.segment_id} · {resolvedEvidence.speaker}
+              </strong>
+              <blockquote>{resolvedEvidence.raw_text}</blockquote>
+            </details>
+          )}
+        </aside>
+      </div>
+      </main>
+    </div>
   );
 }

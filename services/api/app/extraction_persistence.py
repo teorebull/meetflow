@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Sequence
@@ -146,7 +147,18 @@ def _run_provider(
 
     import asyncio
 
-    return asyncio.run(provider.extract(segments, {"workspace_id": workspace_id}))
+    async def run() -> list[ExtractionCandidate]:
+        return await provider.extract(segments, {"workspace_id": workspace_id})
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(run())
+
+    # Uvicorn's reload process can import the app while its loop is active.
+    # Keep the synchronous persistence boundary safe without nesting event loops.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, run()).result()
 
 
 def review_proposal(

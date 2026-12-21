@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,10 +19,16 @@ from .api_schemas import (
     EvidenceSegmentResponse,
     ExtractionProposalListResponse,
     ExtractionProposalResponse,
+    HealthResponse,
     MeetingImportRequest,
     MeetingImportResponse,
     MeetingListResponse,
     MeetingSummary,
+    ModelStatusResponse,
+    OllamaModelListResponse,
+    OllamaModelResponse,
+    OverviewActionResponse,
+    OverviewActivityResponse,
     PersonTimelineResponse,
     ProjectActionEventResponse,
     ProjectActionHistoryResponse,
@@ -47,6 +53,7 @@ from .api_schemas import (
     TranscriptionRequest,
     TranscriptionResponse,
     TranscriptResponse,
+    WorkspaceOverviewResponse,
 )
 from .audio import (
     AudioValidationError,
@@ -70,16 +77,25 @@ from .models import (
     ExtractionProposalModel,
     MeetingModel,
     PersonModel,
+    ProjectActionEventModel,
     ProjectActionModel,
     RecordingModel,
     SegmentModel,
     TopicModel,
     TranscriptCorrectionModel,
     TranscriptModel,
+    WorkspaceModel,
+)
+from .ollama import (
+    OllamaClient,
+    OllamaError,
+    configured_model_provider,
+    configured_ollama_model,
+    configured_ollama_url,
 )
 from .persistence import import_transcript
 from .project_actions import ACTION_STATUSES, transition_action, update_action
-from .questions import answer_question
+from .questions import answer_question, answer_question_with_ollama
 from .schemas import DemoMeetingResponse, Meeting, Segment, Workspace
 from .search import rebuild_fts_index, search_segments
 
@@ -88,6 +104,156 @@ def get_session(request: Request):
     """Provide the application database session to a route."""
 
     yield from request.app.state.database.session()
+
+
+def _workspace_overview(
+    session: Session, workspace: WorkspaceModel
+) -> WorkspaceOverviewResponse:
+    meeting_count = int(
+        session.scalar(
+            select(func.count(MeetingModel.id)).where(
+                MeetingModel.workspace_id == workspace.id
+            )
+        )
+        or 0
+    )
+    active_commitment_count = int(
+        session.scalar(
+            select(func.count(CommitmentModel.id)).where(
+                CommitmentModel.workspace_id == workspace.id,
+                CommitmentModel.current_status.notin_(
+                    ["done", "completed", "cancelled"]
+                ),
+            )
+        )
+        or 0
+    )
+    open_decision_count = int(
+        session.scalar(
+            select(func.count(ProjectActionModel.id))
+            .join(
+                ExtractionProposalModel,
+                ProjectActionModel.source_proposal_id == ExtractionProposalModel.id,
+            )
+            .where(
+                ProjectActionModel.workspace_id == workspace.id,
+                ProjectActionModel.status.in_(["open", "in_progress"]),
+                ExtractionProposalModel.kind == "decision",
+            )
+        )
+        or 0
+    )
+    review_count = int(
+        session.scalar(
+            select(func.count(ExtractionProposalModel.id)).where(
+                ExtractionProposalModel.workspace_id == workspace.id,
+                ExtractionProposalModel.review_state.in_(["proposed", "needs_review"]),
+            )
+        )
+        or 0
+    )
+
+    activity: list[tuple[datetime, OverviewActivityResponse]] = []
+    commitment_rows = session.execute(
+        select(CommitmentEventModel, CommitmentModel, MeetingModel)
+        .join(CommitmentModel, CommitmentEventModel.commitment_id == CommitmentModel.id)
+        .join(MeetingModel, CommitmentEventModel.meeting_id == MeetingModel.id)
+        .where(
+            CommitmentModel.workspace_id == workspace.id,
+            CommitmentEventModel.review_state == "accepted",
+        )
+    ).all()
+    for event, commitment, meeting in commitment_rows:
+        occurred_at = _display_started_at(meeting)
+        activity.append(
+            (
+                occurred_at,
+                OverviewActivityResponse(
+                    id=f"commitment:{event.id}",
+                    activity_type="commitment_event",
+                    title=event.event_type.replace("_", " ").title(),
+                    detail=commitment.action,
+                    occurred_at=occurred_at,
+                    reference_id=commitment.id,
+                    evidence_segment_ids=[
+                        evidence.segment_id for evidence in event.evidence_links
+                    ],
+                ),
+            )
+        )
+
+    action_rows = session.execute(
+        select(ProjectActionEventModel, ProjectActionModel)
+        .join(
+            ProjectActionModel,
+            ProjectActionEventModel.action_id == ProjectActionModel.id,
+        )
+        .where(ProjectActionModel.workspace_id == workspace.id)
+    ).all()
+    for event, action in action_rows:
+        occurred_at = event.created_at
+        if occurred_at.tzinfo is None:
+            occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+        activity.append(
+            (
+                occurred_at,
+                OverviewActivityResponse(
+                    id=f"action:{event.id}",
+                    activity_type="project_action",
+                    title=event.event_type.replace("_", " ").title(),
+                    detail=action.title,
+                    occurred_at=occurred_at,
+                    reference_id=action.id,
+                    evidence_segment_ids=[
+                        link.segment_id
+                        for link in action.source_proposal.evidence_links
+                    ],
+                ),
+            )
+        )
+
+    upcoming_rows = session.scalars(
+        select(ProjectActionModel)
+        .where(
+            ProjectActionModel.workspace_id == workspace.id,
+            ProjectActionModel.status.in_(["open", "in_progress"]),
+        )
+    ).all()
+    upcoming_rows.sort(
+        key=lambda action: (
+            action.due_date is None,
+            action.due_date or "",
+            action.created_at,
+        )
+    )
+
+    return WorkspaceOverviewResponse(
+        workspace_id=workspace.id,
+        workspace_name=workspace.name,
+        meeting_count=meeting_count,
+        active_commitment_count=active_commitment_count,
+        open_decision_count=open_decision_count,
+        review_count=review_count,
+        recent_activity=[
+            item
+            for _occurred_at, item in sorted(
+                activity, key=lambda row: row[0], reverse=True
+            )[:8]
+        ],
+        upcoming_actions=[
+            OverviewActionResponse(
+                id=action.id,
+                title=action.title,
+                topic_label=action.topic_label,
+                owner_name=action.owner.display_name if action.owner else None,
+                due_date=(
+                    date.fromisoformat(action.due_date) if action.due_date else None
+                ),
+                status=action.status,
+            )
+            for action in upcoming_rows[:6]
+        ],
+    )
 
 
 def _meeting_summary(session: Session, meeting: MeetingModel) -> MeetingSummary:
@@ -145,6 +311,58 @@ def create_app(
         allow_methods=["GET", "POST"],
         allow_headers=["*"],
     )
+
+    @app.get("/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        return HealthResponse(status="ok", service="meetflow-api", version="0.1.0")
+
+    @app.get("/api/v1/models/ollama", response_model=OllamaModelListResponse)
+    def list_ollama_models() -> OllamaModelListResponse:
+        try:
+            models = OllamaClient().list_models()
+        except OllamaError as error:
+            return OllamaModelListResponse(available=False, models=[], error=str(error))
+        return OllamaModelListResponse(
+            available=True,
+            models=[
+                OllamaModelResponse.model_validate(model, from_attributes=True)
+                for model in models
+            ],
+        )
+
+    @app.get("/api/v1/models/status", response_model=ModelStatusResponse)
+    def model_status() -> ModelStatusResponse:
+        provider = configured_model_provider()
+        try:
+            models = OllamaClient().list_models()
+        except OllamaError as error:
+            return ModelStatusResponse(
+                provider=provider,
+                ollama_url=configured_ollama_url(),
+                ollama_available=False,
+                selected_model=configured_ollama_model(),
+                error=str(error),
+            )
+        return ModelStatusResponse(
+            provider=provider,
+            ollama_url=configured_ollama_url(),
+            ollama_available=True,
+            selected_model=(
+                configured_ollama_model() or (models[0].name if models else None)
+            ),
+        )
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/overview",
+        response_model=WorkspaceOverviewResponse,
+    )
+    def workspace_overview(
+        workspace_id: str, session: Session = Depends(get_session)
+    ) -> WorkspaceOverviewResponse:
+        workspace = session.get(WorkspaceModel, workspace_id)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        return _workspace_overview(session, workspace)
 
     @app.get("/api/v1/demo/meeting", response_model=DemoMeetingResponse)
     def get_demo_meeting() -> DemoMeetingResponse:
@@ -599,9 +817,28 @@ def create_app(
         payload: QuestionRequest,
         session: Session = Depends(get_session),
     ) -> QuestionResponse:
-        answer = answer_question(
-            session, workspace_id=workspace_id, question=payload.question
-        )
+        provider = payload.provider or configured_model_provider()
+        try:
+            if provider == "fixture":
+                answer = answer_question(
+                    session, workspace_id=workspace_id, question=payload.question
+                )
+            elif provider == "ollama":
+                ollama = OllamaClient()
+                answer = answer_question_with_ollama(
+                    session,
+                    workspace_id=workspace_id,
+                    question=payload.question,
+                    client=ollama,
+                    model=payload.model or ollama.default_model(),
+                )
+            else:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Unsupported model provider: {provider}",
+                )
+        except OllamaError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
         if answer.answer_status == "supported" and not all(
             citations_are_accessible(
                 session,

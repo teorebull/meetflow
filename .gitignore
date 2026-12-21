@@ -8,5 +8,13 @@ node_modules/
 dist/
 .env
 *.db
+*.wav
+*.mp3
+*.mp4
+*.m4a
+*.ogg
+*.webm
+services/api/data/recordings/
+data/recordings/
 coverage/
 *.tsbuildinfo

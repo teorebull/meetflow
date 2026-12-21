@@ -86,6 +86,26 @@ export type QuestionResponse = {
   query_trace_id: string;
 };
 
+export type OllamaModel = {
+  name: string;
+  size: number | null;
+  modified_at: string | null;
+};
+
+export type OllamaModelListResponse = {
+  available: boolean;
+  models: OllamaModel[];
+  error: string | null;
+};
+
+export type ModelStatusResponse = {
+  provider: "fixture" | "ollama" | string;
+  ollama_url: string;
+  ollama_available: boolean;
+  selected_model: string | null;
+  error: string | null;
+};
+
 export type MeetingSummary = {
   id: string;
   title: string;
@@ -96,6 +116,36 @@ export type MeetingSummary = {
 
 export type MeetingListResponse = {
   meetings: MeetingSummary[];
+};
+
+export type OverviewActivity = {
+  id: string;
+  activity_type: string;
+  title: string;
+  detail: string;
+  occurred_at: string;
+  reference_id: string;
+  evidence_segment_ids: string[];
+};
+
+export type OverviewAction = {
+  id: string;
+  title: string;
+  topic_label: string;
+  owner_name: string | null;
+  due_date: string | null;
+  status: string;
+};
+
+export type WorkspaceOverview = {
+  workspace_id: string;
+  workspace_name: string;
+  meeting_count: number;
+  active_commitment_count: number;
+  open_decision_count: number;
+  review_count: number;
+  recent_activity: OverviewActivity[];
+  upcoming_actions: OverviewAction[];
 };
 
 export type Recording = {

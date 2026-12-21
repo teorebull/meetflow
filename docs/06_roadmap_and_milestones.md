@@ -90,7 +90,7 @@ and append-only transcript corrections are also implemented. Retention metadata,
 explicit confirmed deletion, and an injected-only remote transcription boundary
 are implemented. Speaker diarization remains intentionally deferred.
 
-## Milestone 6 - Review-before-action workflow - In progress
+## Milestone 6 - Review-before-action workflow - Complete
 
 - Review extracted proposals with evidence before accepting them as work.
 - Create internal project actions from accepted proposals.
@@ -110,12 +110,18 @@ remain deferred.
 as an internal action, edit and track it, and inspect its complete history without
 any external API call or fabricated owner/deadline.
 
-## Milestone 7 - Downloadable release and portfolio polish
+## Milestone 7 - Downloadable release and portfolio polish - Core complete
 
 - One-command local startup or Docker Compose after technical validation.
 - Seeded demo workspace (synthetic only), screenshot or video demo, README and architecture diagram.
 - Cross-platform install test and clear local data path/deletion.
 - Benchmarks with accuracy/failure metrics and candid limitations.
+
+**Implemented so far:** root startup and demo-reset scripts, migration bootstrap,
+frontend loading, error, and empty-state handling, release documentation, CI
+migration checks, release hygiene, and a deterministic evaluation report. Linux
+local verification is complete; Windows/macOS installation verification and an
+optional screenshot/video demo remain manual follow-up work.
 
 **Definition of done:** a new developer can install and run the sample without credentials, and verify timelines + Q&A without internet-based inference.
 

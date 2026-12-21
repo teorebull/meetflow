@@ -11,8 +11,11 @@ import type {
   RecordingListResponse,
   TranscriptResponse,
   TopicTimeline,
+  WorkspaceOverview,
   MeetingListResponse,
   QuestionResponse,
+  ModelStatusResponse,
+  OllamaModelListResponse,
   SegmentSearchResponse,
 } from "./types";
 
@@ -34,6 +37,16 @@ export async function fetchWorkspaceMeetings(
   return (await response.json()) as MeetingListResponse;
 }
 
+export async function fetchWorkspaceOverview(
+  workspaceId: string,
+): Promise<WorkspaceOverview> {
+  const response = await fetch(`/api/v1/workspaces/${workspaceId}/overview`);
+  if (!response.ok) {
+    throw new Error(`Unable to load workspace overview (${response.status})`);
+  }
+  return (await response.json()) as WorkspaceOverview;
+}
+
 export async function fetchRecordings(
   workspaceId: string,
 ): Promise<RecordingListResponse> {
@@ -53,6 +66,62 @@ export async function fetchRecordingTranscript(
   );
   if (!response.ok) {
     throw new Error(`Unable to load transcript (${response.status})`);
+  }
+  return (await response.json()) as TranscriptResponse;
+}
+
+export async function uploadRecording(
+  workspaceId: string,
+  file: File,
+  metadata: {
+    meetingId: string;
+    title: string;
+    startedAt: string;
+    timezone: string;
+    durationMs: number;
+  },
+): Promise<Recording> {
+  const params = new URLSearchParams({
+    meeting_id: metadata.meetingId,
+    title: metadata.title,
+    started_at: metadata.startedAt,
+    timezone: metadata.timezone,
+    duration_ms: String(metadata.durationMs),
+    consent_confirmed: "true",
+  });
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/recordings?${params.toString()}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": file.type || "application/octet-stream",
+        "X-Filename": file.name,
+      },
+      body: file,
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to upload recording (${response.status})`);
+  }
+  return (await response.json()) as Recording;
+}
+
+export async function transcribeRecording(
+  workspaceId: string,
+  recordingId: string,
+  provider: "fixture" | "faster-whisper",
+): Promise<TranscriptResponse> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/recordings/${recordingId}/transcribe`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, model_size: "tiny" }),
+    },
+  );
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Unable to transcribe recording (${response.status}): ${detail}`);
   }
   return (await response.json()) as TranscriptResponse;
 }
@@ -154,16 +223,33 @@ export async function fetchTopicTimeline(
 export async function askQuestion(
   workspaceId: string,
   question: string,
+  options: { provider: "fixture" | "ollama"; model?: string } = { provider: "fixture" },
 ): Promise<QuestionResponse> {
   const response = await fetch(`/api/v1/workspaces/${workspaceId}/questions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({ question, ...options }),
   });
   if (!response.ok) {
     throw new Error(`Unable to answer question (${response.status})`);
   }
   return (await response.json()) as QuestionResponse;
+}
+
+export async function fetchModelStatus(): Promise<ModelStatusResponse> {
+  const response = await fetch("/api/v1/models/status");
+  if (!response.ok) {
+    throw new Error(`Unable to load model status (${response.status})`);
+  }
+  return (await response.json()) as ModelStatusResponse;
+}
+
+export async function fetchOllamaModels(): Promise<OllamaModelListResponse> {
+  const response = await fetch("/api/v1/models/ollama");
+  if (!response.ok) {
+    throw new Error(`Unable to load Ollama models (${response.status})`);
+  }
+  return (await response.json()) as OllamaModelListResponse;
 }
 
 export async function searchSegments(
@@ -194,8 +280,10 @@ export async function fetchEvidenceSegment(
 
 export async function fetchProposals(
   workspaceId: string,
+  includeResolved = false,
 ): Promise<ExtractionProposalListResponse> {
-  const response = await fetch(`/api/v1/workspaces/${workspaceId}/proposals`);
+  const query = includeResolved ? "?include_resolved=true" : "";
+  const response = await fetch(`/api/v1/workspaces/${workspaceId}/proposals${query}`);
   if (!response.ok) {
     throw new Error(`Unable to load review queue (${response.status})`);
   }

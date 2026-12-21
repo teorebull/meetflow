@@ -36,6 +36,62 @@ class MeetingListResponse(BaseModel):
     meetings: list[MeetingSummary]
 
 
+class HealthResponse(BaseModel):
+    status: Literal["ok"]
+    service: str
+    version: str
+
+
+class OllamaModelResponse(BaseModel):
+    name: str
+    size: int | None = None
+    modified_at: str | None = None
+
+
+class OllamaModelListResponse(BaseModel):
+    available: bool
+    models: list[OllamaModelResponse]
+    error: str | None = None
+
+
+class ModelStatusResponse(BaseModel):
+    provider: str
+    ollama_url: str
+    ollama_available: bool
+    selected_model: str | None
+    error: str | None = None
+
+
+class OverviewActivityResponse(BaseModel):
+    id: str
+    activity_type: str
+    title: str
+    detail: str
+    occurred_at: datetime
+    reference_id: str
+    evidence_segment_ids: list[str]
+
+
+class OverviewActionResponse(BaseModel):
+    id: str
+    title: str
+    topic_label: str
+    owner_name: str | None
+    due_date: date | None
+    status: str
+
+
+class WorkspaceOverviewResponse(BaseModel):
+    workspace_id: str
+    workspace_name: str
+    meeting_count: int
+    active_commitment_count: int
+    open_decision_count: int
+    review_count: int
+    recent_activity: list[OverviewActivityResponse]
+    upcoming_actions: list[OverviewActionResponse]
+
+
 class RecordingResponse(BaseModel):
     id: str
     meeting_id: str
@@ -157,6 +213,8 @@ class TopicTimelineResponse(BaseModel):
 
 class QuestionRequest(BaseModel):
     question: str = Field(min_length=1)
+    provider: Literal["fixture", "ollama"] | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class AnswerSentence(BaseModel):

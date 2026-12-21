@@ -17,6 +17,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip
       - run: pip install -e ".[dev]"
+      - run: MEETFLOW_DATABASE_URL=sqlite:////tmp/meetflow-ci.db alembic upgrade head
       - run: ruff check .
       - run: pytest -q
 
@@ -35,3 +36,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+
+  release-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n scripts/start_local.sh scripts/reset_demo.sh scripts/verify_release.sh

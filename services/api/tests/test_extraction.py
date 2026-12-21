@@ -11,6 +11,7 @@ from app.extraction import (
     StructuredOutputExtractionProvider,
     validate_evidence_references,
 )
+from app.extraction_persistence import _run_provider
 from app.ingestion import parse_transcript
 
 FIXTURES = Path(__file__).parents[3] / "data" / "fixtures" / "project_alpha"
@@ -88,6 +89,16 @@ def test_evidence_validation_rejects_missing_segment() -> None:
 
     with pytest.raises(ExtractionValidationError, match="missing-segment"):
         validate_evidence_references(candidates=[candidate], segments=[])
+
+
+@pytest.mark.anyio
+async def test_sync_provider_bridge_works_inside_an_active_event_loop() -> None:
+    proposals = _run_provider(
+        FixtureExtractionProvider(), _project_alpha_segments(), "project-alpha"
+    )
+
+    assert len(proposals) == 6
+    assert proposals[0].source_segment_ids == ("alpha-m1-s002",)
 
 
 @pytest.mark.anyio

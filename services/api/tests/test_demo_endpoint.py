@@ -26,3 +26,14 @@ def test_demo_endpoint_is_deterministic() -> None:
     second = client.get("/api/v1/demo/meeting").json()
 
     assert first == second
+
+
+def test_health_endpoint_reports_ready_service() -> None:
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ok",
+        "service": "meetflow-api",
+        "version": "0.1.0",
+    }

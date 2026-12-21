@@ -1,6 +1,6 @@
 # MeetFlow - The Memory of Your Team's Decisions
 
-**Status:** Milestones 1-5 are complete; Milestone 6 internal review-before-action work is in progress; Milestone 7 remains planned.
+**Status:** Milestones 1-6 are complete; Milestone 7 local release baseline is complete, with cross-platform verification still outstanding.
 **Planning baseline:** 11 December 2026.  
 **Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
 
@@ -86,7 +86,7 @@ meetflow/
 
 Only claim features from this statement after implementing and verifying them.
 
-## Local setup (Milestones 1-2 in progress)
+## Local setup
 
 The current app is an offline FastAPI and React demo. It imports four synthetic text meetings into a local SQLite database, exposes
 source segments, and replays six accepted events into an evidence-linked
@@ -94,7 +94,62 @@ pagination timeline. The current due date is December 10; the original
 December 4 deadline remains preserved. It also provides deterministic extraction
 proposals with evidence links and a review queue. An opt-in structured-output
 adapter can wrap a local or BYOK model transport; no model endpoint is called by
-default. Accepted-proposal linking is not yet implemented.
+default. Accepted proposals can become evidence-linked internal project actions;
+external integrations remain deferred.
+
+### Quick start
+
+After installing the backend and frontend dependencies once, start both local
+services from the repository root:
+
+```bash
+./scripts/start_local.sh
+```
+
+Open `http://127.0.0.1:5173`. The API runs at
+`http://127.0.0.1:8000`, applies Alembic migrations before starting, and seeds
+the synthetic Project Alpha workspace idempotently.
+
+To remove the default local database and recordings and recreate the demo:
+
+```bash
+./scripts/reset_demo.sh --yes
+./scripts/start_local.sh
+```
+
+The default local data paths are `services/api/data/meetflow.db` and
+`services/api/data/recordings/`. Override them with `MEETFLOW_DATABASE_PATH`
+and `MEETFLOW_RECORDINGS_DIR` when needed. The reset script requires
+`--yes` and only targets those configured local paths.
+
+### Optional local Ollama chat
+
+Fixture mode is the default and does not contact a model service. To use a
+locally running Ollama model for Ask MeetFlow, start Ollama and set:
+
+```bash
+export MEETFLOW_MODEL_PROVIDER=ollama
+export MEETFLOW_OLLAMA_URL=http://127.0.0.1:11434
+export MEETFLOW_OLLAMA_MODEL=llama3.2:latest  # optional; first installed model is used otherwise
+./scripts/start_local.sh
+```
+
+MeetFlow discovers models through Ollama's local `/api/tags` endpoint and sends
+only a bounded set of workspace transcript segments to the selected model.
+Returned citations are validated against those segments. If Ollama is selected
+but unavailable, the API returns an explicit error; it never silently falls
+back to fixture mode.
+
+### Release verification
+
+Run the complete local release checks from the repository root:
+
+```bash
+./scripts/verify_release.sh
+```
+
+This verifies shell scripts, a fresh migration, backend tests/lint, and the
+frontend production build. CI runs the same checks on pushes and pull requests.
 
 ### Backend
 
@@ -112,8 +167,10 @@ The API is available at `http://localhost:8000`, with the demo response at
 `http://localhost:8000/api/v1/demo/meeting`. Persistent transcript routes are:
 
 ```text
+GET  /health
 POST /api/v1/workspaces/{workspace_id}/meetings
 GET  /api/v1/workspaces/{workspace_id}/meetings
+GET  /api/v1/workspaces/{workspace_id}/overview
 GET  /api/v1/meetings/{meeting_id}/segments
 GET  /api/v1/commitments/{commitment_id}/timeline
 POST /api/v1/workspaces/{workspace_id}/questions
