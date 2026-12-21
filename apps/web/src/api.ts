@@ -5,6 +5,8 @@ import type {
   ExtractionProposalListResponse,
   EvidenceSegment,
   PersonTimeline,
+  ProjectAction,
+  ProjectActionListResponse,
   Recording,
   RecordingListResponse,
   TranscriptResponse,
@@ -237,4 +239,57 @@ export async function reviewProposal(
     throw new Error(`Unable to review proposal (${response.status})`);
   }
   return ((await response.json()) as { proposal: ExtractionProposal }).proposal;
+}
+
+export async function fetchProjectActions(
+  workspaceId: string,
+): Promise<ProjectActionListResponse> {
+  const response = await fetch(`/api/v1/workspaces/${workspaceId}/actions`);
+  if (!response.ok) {
+    throw new Error(`Unable to load project actions (${response.status})`);
+  }
+  return (await response.json()) as ProjectActionListResponse;
+}
+
+export async function updateProjectAction(
+  workspaceId: string,
+  actionId: string,
+  fields: {
+    title?: string;
+    topic_label?: string;
+    owner_person_id?: string | null;
+    due_date?: string | null;
+  },
+): Promise<ProjectAction> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/actions/${actionId}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...fields, actor: "local-user" }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to update project action (${response.status})`);
+  }
+  return (await response.json()) as ProjectAction;
+}
+
+export async function setProjectActionStatus(
+  workspaceId: string,
+  actionId: string,
+  status: ProjectAction["status"],
+): Promise<ProjectAction> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/actions/${actionId}/status`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, actor: "local-user" }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to change project action status (${response.status})`);
+  }
+  return (await response.json()) as ProjectAction;
 }

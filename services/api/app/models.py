@@ -277,6 +277,9 @@ class ExtractionProposalModel(Base):
     review_actions: Mapped[list["ReviewActionModel"]] = relationship(
         back_populates="proposal", cascade="all, delete-orphan"
     )
+    project_action: Mapped["ProjectActionModel | None"] = relationship(
+        back_populates="source_proposal", uselist=False
+    )
 
 
 class ProposalEvidenceLinkModel(Base):
@@ -315,3 +318,53 @@ class ReviewActionModel(Base):
     proposal: Mapped[ExtractionProposalModel] = relationship(
         back_populates="review_actions"
     )
+
+
+class ProjectActionModel(Base):
+    """An accepted, internally managed project action."""
+
+    __tablename__ = "project_actions"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    source_proposal_id: Mapped[str] = mapped_column(
+        ForeignKey("extraction_proposals.id"), nullable=False, unique=True, index=True
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    topic_label: Mapped[str] = mapped_column(String(255), nullable=False)
+    owner_person_id: Mapped[str | None] = mapped_column(
+        ForeignKey("people.id"), nullable=True
+    )
+    due_date: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    status: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    source_proposal: Mapped[ExtractionProposalModel] = relationship(
+        back_populates="project_action"
+    )
+    owner: Mapped[PersonModel | None] = relationship()
+    events: Mapped[list["ProjectActionEventModel"]] = relationship(
+        back_populates="action", cascade="all, delete-orphan"
+    )
+
+
+class ProjectActionEventModel(Base):
+    """Append-only audit event for an internal project action."""
+
+    __tablename__ = "project_action_events"
+
+    id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    action_id: Mapped[str] = mapped_column(
+        ForeignKey("project_actions.id"), nullable=False, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    old_json: Mapped[str] = mapped_column(Text, nullable=False)
+    new_json: Mapped[str] = mapped_column(Text, nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    action: Mapped[ProjectActionModel] = relationship(back_populates="events")

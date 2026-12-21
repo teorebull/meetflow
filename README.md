@@ -1,6 +1,6 @@
 # MeetFlow - The Memory of Your Team's Decisions
 
-**Status:** Milestones 1-4 are done; Milestone 5 audio import/transcription is in progress; Milestones 6-7 remain planned.
+**Status:** Milestones 1-5 are complete; Milestone 6 internal review-before-action work is in progress; Milestone 7 remains planned.
 **Planning baseline:** 11 December 2026.  
 **Goal:** build a local-first, open-source, agentic application that tracks how commitments, decisions, dependencies, and explanations evolve across meetings.
 
@@ -128,6 +128,11 @@ GET  /api/v1/workspaces/{workspace_id}/proposals
 POST /api/v1/workspaces/{workspace_id}/proposals/{proposal_id}/review
 GET  /api/v1/workspaces/{workspace_id}/people/{person_id}/timeline
 GET  /api/v1/workspaces/{workspace_id}/topics/{topic_id}/timeline
+GET  /api/v1/workspaces/{workspace_id}/actions
+GET  /api/v1/workspaces/{workspace_id}/actions/{action_id}
+PATCH /api/v1/workspaces/{workspace_id}/actions/{action_id}
+POST /api/v1/workspaces/{workspace_id}/actions/{action_id}/status
+GET  /api/v1/workspaces/{workspace_id}/actions/{action_id}/history
 ```
 
 The app also ensures the current schema exists when it starts; the Alembic

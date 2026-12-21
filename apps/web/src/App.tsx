@@ -7,6 +7,7 @@ import {
   fetchDemoMeeting,
   fetchEvidenceSegment,
   fetchPaginationTimeline,
+  fetchProjectActions,
   fetchRecordingTranscript,
   fetchRecordings,
   fetchPersonTimeline,
@@ -14,8 +15,10 @@ import {
   fetchTopicTimeline,
   fetchWorkspaceMeetings,
   reviewProposal,
+  setProjectActionStatus,
   setRecordingRetention,
   searchSegments,
+  updateProjectAction,
 } from "./api";
 import type {
   CommitmentTimeline,
@@ -23,6 +26,7 @@ import type {
   ExtractionProposal,
   EvidenceSegment,
   PersonTimeline,
+  ProjectAction,
   TopicTimeline,
   MeetingSummary,
   QuestionResponse,
@@ -51,7 +55,12 @@ export function App() {
   const [searchText, setSearchText] = useState("");
   const [searchResults, setSearchResults] = useState<EvidenceSegment[]>([]);
   const [proposals, setProposals] = useState<ExtractionProposal[]>([]);
+  const [actions, setActions] = useState<ProjectAction[]>([]);
   const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
+  const [editingActionId, setEditingActionId] = useState<string | null>(null);
+  const [actionTitleDraft, setActionTitleDraft] = useState("");
+  const [actionOwnerDraft, setActionOwnerDraft] = useState("");
+  const [actionDueDateDraft, setActionDueDateDraft] = useState("");
   const [isAsking, setIsAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,15 +73,17 @@ export function App() {
           fetchWorkspaceMeetings(meeting.workspace.id),
           fetchRecordings(meeting.workspace.id),
           fetchProposals(meeting.workspace.id),
+          fetchProjectActions(meeting.workspace.id),
           fetchPersonTimeline(meeting.workspace.id, "project-alpha:person:anna"),
           fetchTopicTimeline(meeting.workspace.id, "api-pagination"),
         ]);
       })
-      .then(async ([commitmentTimeline, meetingList, recordingList, proposalList, person, topic]) => {
+      .then(async ([commitmentTimeline, meetingList, recordingList, proposalList, actionList, person, topic]) => {
         setTimeline(commitmentTimeline);
         setMeetings(meetingList.meetings);
         setRecordings(recordingList.recordings);
         setProposals(proposalList.proposals);
+        setActions(actionList.actions);
         setPersonTimeline(person);
         setTopicTimeline(topic);
         if (recordingList.recordings[0]?.status === "transcribed") {
@@ -196,9 +207,51 @@ export function App() {
           current.map((item) => (item.id === reviewed.id ? reviewed : item)),
         );
       }
+      setActions((await fetchProjectActions(data.workspace.id)).actions);
       setEditingProposalId(null);
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Unable to review proposal");
+    }
+  }
+
+  function beginActionEdit(action: ProjectAction) {
+    setEditingActionId(action.id);
+    setActionTitleDraft(action.title);
+    setActionOwnerDraft(action.owner_person_id ?? "");
+    setActionDueDateDraft(action.due_date ?? "");
+  }
+
+  async function saveActionEdit(action: ProjectAction) {
+    if (!data || !actionTitleDraft.trim()) return;
+    setError(null);
+    try {
+      const updated = await updateProjectAction(data.workspace.id, action.id, {
+        title: actionTitleDraft.trim(),
+        owner_person_id: actionOwnerDraft.trim() || null,
+        due_date: actionDueDateDraft || null,
+      });
+      setActions((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setEditingActionId(null);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to update project action");
+    }
+  }
+
+  async function changeActionStatus(
+    action: ProjectAction,
+    status: ProjectAction["status"],
+  ) {
+    if (!data) return;
+    setError(null);
+    try {
+      const updated = await setProjectActionStatus(data.workspace.id, action.id, status);
+      setActions((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to change project action status");
     }
   }
 
@@ -450,6 +503,83 @@ export function App() {
                   </button>
                 )}
               </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="actions-title">
+        <p className="eyebrow">Internal project actions</p>
+        <h2 id="actions-title">{actions.length} accepted actions</h2>
+        {actions.length === 0 && (
+          <p className="metadata">Accept an evidence-backed proposal to create an internal action.</p>
+        )}
+        <div className="action-list">
+          {actions.map((action) => (
+            <article className="project-action" key={action.id}>
+              <div className="event-heading">
+                <strong>{action.topic_label}</strong>
+                <span>{action.status.replaceAll("_", " ")}</span>
+              </div>
+              {editingActionId === action.id ? (
+                <div className="action-edit-grid">
+                  <label>
+                    Action title
+                    <input value={actionTitleDraft} onChange={(event) => setActionTitleDraft(event.target.value)} />
+                  </label>
+                  <label>
+                    Owner ID (optional)
+                    <input value={actionOwnerDraft} onChange={(event) => setActionOwnerDraft(event.target.value)} />
+                  </label>
+                  <label>
+                    Due date
+                    <input type="date" value={actionDueDateDraft} onChange={(event) => setActionDueDateDraft(event.target.value)} />
+                  </label>
+                </div>
+              ) : (
+                <h3>{action.title}</h3>
+              )}
+              <p className="metadata">
+                {action.owner_name ?? action.owner_person_id ?? "Unknown owner"} · due {action.due_date ?? "unknown"}
+              </p>
+              <div className="action-controls">
+                <label>
+                  Status
+                  <select
+                    value={action.status}
+                    onChange={(event) =>
+                      void changeActionStatus(action, event.target.value as ProjectAction["status"])
+                    }
+                  >
+                    <option value="open">Open</option>
+                    <option value="in_progress">In progress</option>
+                    <option value="done">Done</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                </label>
+                {editingActionId === action.id ? (
+                  <button type="button" onClick={() => void saveActionEdit(action)}>Save action</button>
+                ) : (
+                  <button type="button" onClick={() => beginActionEdit(action)}>Edit action</button>
+                )}
+              </div>
+              <div className="proposal-evidence">
+                <p className="metadata">Source evidence</p>
+                {action.evidence.map((evidence) => (
+                  <blockquote key={evidence.id}>
+                    <span className="segment-id">{evidence.segment_id}</span>
+                    “{evidence.quoted_span ?? evidence.raw_text}”
+                  </blockquote>
+                ))}
+              </div>
+              <details className="action-history">
+                <summary>History ({action.events.length} events)</summary>
+                {action.events.map((event) => (
+                  <p className="metadata" key={event.id}>
+                    #{event.sequence} {event.event_type.replaceAll("_", " ")} by {event.actor}
+                  </p>
+                ))}
+              </details>
             </article>
           ))}
         </div>

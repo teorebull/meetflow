@@ -220,6 +220,53 @@ class ProposalReviewResponse(BaseModel):
     proposal: ExtractionProposalResponse
 
 
+class ProjectActionUpdateRequest(BaseModel):
+    actor: str = Field(min_length=1)
+    title: str | None = Field(default=None, min_length=1)
+    topic_label: str | None = Field(default=None, min_length=1)
+    owner_person_id: str | None = None
+    due_date: date | None = None
+
+
+class ProjectActionStatusRequest(BaseModel):
+    actor: str = Field(min_length=1)
+    status: Literal["open", "in_progress", "done", "cancelled"]
+
+
+class ProjectActionEventResponse(BaseModel):
+    id: str
+    event_type: str
+    actor: str
+    old_value: dict[str, object]
+    new_value: dict[str, object]
+    sequence: int
+    created_at: datetime
+
+
+class ProjectActionResponse(BaseModel):
+    id: str
+    workspace_id: str
+    source_proposal_id: str
+    title: str
+    topic_label: str
+    owner_person_id: str | None
+    owner_name: str | None
+    due_date: date | None
+    status: str
+    source_segment_ids: list[str]
+    evidence: list[ProposalEvidenceResponse]
+    events: list[ProjectActionEventResponse] = Field(default_factory=list)
+
+
+class ProjectActionListResponse(BaseModel):
+    actions: list[ProjectActionResponse]
+
+
+class ProjectActionHistoryResponse(BaseModel):
+    action_id: str
+    events: list[ProjectActionEventResponse]
+
+
 class EntityMatchResponse(BaseModel):
     status: Literal["exact", "suggested", "ambiguous", "unmatched"]
     entity_id: str | None

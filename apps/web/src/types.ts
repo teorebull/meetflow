@@ -203,3 +203,32 @@ export type ExtractionProposal = {
 export type ExtractionProposalListResponse = {
   proposals: ExtractionProposal[];
 };
+
+export type ProjectActionEvent = {
+  id: string;
+  event_type: string;
+  actor: string;
+  old_value: Record<string, unknown>;
+  new_value: Record<string, unknown>;
+  sequence: number;
+  created_at: string;
+};
+
+export type ProjectAction = {
+  id: string;
+  workspace_id: string;
+  source_proposal_id: string;
+  title: string;
+  topic_label: string;
+  owner_person_id: string | null;
+  owner_name: string | null;
+  due_date: string | null;
+  status: "open" | "in_progress" | "done" | "cancelled";
+  source_segment_ids: string[];
+  evidence: ProposalEvidence[];
+  events: ProjectActionEvent[];
+};
+
+export type ProjectActionListResponse = {
+  actions: ProjectAction[];
+};

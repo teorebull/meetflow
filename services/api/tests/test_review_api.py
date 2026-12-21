@@ -7,6 +7,8 @@ from app.models import (
     CommitmentEventModel,
     ExtractionProposalModel,
     ExtractionRunModel,
+    ProjectActionEventModel,
+    ProjectActionModel,
     ReviewActionModel,
 )
 
@@ -127,3 +129,142 @@ def test_fixture_extraction_seed_is_idempotent_across_restart(tmp_path: Path) ->
         assert session.query(ExtractionRunModel).count() == 1
         assert session.query(ExtractionProposalModel).count() == 6
     second_client.close()
+
+
+def test_accepting_a_proposal_creates_one_internal_action_with_evidence(
+    tmp_path: Path,
+) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'actions.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposal = client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+        "proposals"
+    ][0]
+
+    accepted = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+    actions = client.get("/api/v1/workspaces/project-alpha/actions")
+
+    assert accepted.status_code == 200
+    assert actions.status_code == 200
+    action = actions.json()["actions"][0]
+    assert action["source_proposal_id"] == proposal["id"]
+    assert action["title"] == proposal["action"]
+    assert action["due_date"] == proposal["due_date"]
+    assert action["owner_person_id"] is None
+    assert action["status"] == "open"
+    assert action["source_segment_ids"] == ["alpha-m1-s002"]
+    assert len(action["evidence"]) == 1
+    assert len(action["events"]) == 1
+    assert action["events"][0]["event_type"] == "created"
+    client.close()
+
+
+def test_accepting_the_same_proposal_again_is_idempotent_and_rejection_creates_none(
+    tmp_path: Path,
+) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'actions.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposals = client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+        "proposals"
+    ]
+    accepted_id = proposals[0]["id"]
+    rejected_id = proposals[1]["id"]
+    review_url = "/api/v1/workspaces/project-alpha/proposals"
+
+    first = client.post(
+        f"{review_url}/{accepted_id}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+    repeated = client.post(
+        f"{review_url}/{accepted_id}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+    rejected = client.post(
+        f"{review_url}/{rejected_id}/review",
+        json={"action": "reject", "actor": "local-user"},
+    )
+
+    assert first.status_code == 200
+    assert repeated.status_code == 200
+    assert rejected.status_code == 200
+    with app.state.database.session_factory() as session:
+        assert session.query(ProjectActionModel).count() == 1
+        assert session.query(ProjectActionEventModel).count() == 1
+    client.close()
+
+
+def test_internal_action_edits_and_status_transitions_are_append_only(
+    tmp_path: Path,
+) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'actions.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposal = client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+        "proposals"
+    ][0]
+    client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+    action = client.get("/api/v1/workspaces/project-alpha/actions").json()[
+        "actions"
+    ][0]
+
+    edited = client.patch(
+        f"/api/v1/workspaces/project-alpha/actions/{action['id']}",
+        json={"actor": "local-user", "title": "Finish pagination"},
+    )
+    transitioned = client.post(
+        f"/api/v1/workspaces/project-alpha/actions/{action['id']}/status",
+        json={"actor": "local-user", "status": "in_progress"},
+    )
+    history = client.get(
+        f"/api/v1/workspaces/project-alpha/actions/{action['id']}/history"
+    )
+
+    assert edited.status_code == 200
+    assert edited.json()["title"] == "Finish pagination"
+    assert transitioned.status_code == 200
+    assert transitioned.json()["status"] == "in_progress"
+    assert history.status_code == 200
+    assert [event["event_type"] for event in history.json()["events"]] == [
+        "created",
+        "updated",
+        "status_changed",
+    ]
+    with app.state.database.session_factory() as session:
+        assert session.query(ProjectActionEventModel).count() == 3
+    client.close()
+
+
+def test_action_workspace_isolation_and_invalid_transitions_are_rejected(
+    tmp_path: Path,
+) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'actions.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposal = client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+        "proposals"
+    ][0]
+    client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+    action_id = client.get("/api/v1/workspaces/project-alpha/actions").json()[
+        "actions"
+    ][0]["id"]
+
+    wrong_workspace = client.get(f"/api/v1/workspaces/other/actions/{action_id}")
+    invalid_status = client.post(
+        f"/api/v1/workspaces/project-alpha/actions/{action_id}/status",
+        json={"actor": "local-user", "status": "blocked"},
+    )
+    empty_edit = client.patch(
+        f"/api/v1/workspaces/project-alpha/actions/{action_id}",
+        json={"actor": "local-user"},
+    )
+
+    assert wrong_workspace.status_code == 404
+    assert invalid_status.status_code == 422
+    assert empty_edit.status_code == 409
+    client.close()

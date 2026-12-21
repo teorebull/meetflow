@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -24,6 +24,12 @@ from .api_schemas import (
     MeetingListResponse,
     MeetingSummary,
     PersonTimelineResponse,
+    ProjectActionEventResponse,
+    ProjectActionHistoryResponse,
+    ProjectActionListResponse,
+    ProjectActionResponse,
+    ProjectActionStatusRequest,
+    ProjectActionUpdateRequest,
     ProposalEvidenceResponse,
     ProposalReviewRequest,
     ProposalReviewResponse,
@@ -64,6 +70,7 @@ from .models import (
     ExtractionProposalModel,
     MeetingModel,
     PersonModel,
+    ProjectActionModel,
     RecordingModel,
     SegmentModel,
     TopicModel,
@@ -71,6 +78,7 @@ from .models import (
     TranscriptModel,
 )
 from .persistence import import_transcript
+from .project_actions import ACTION_STATUSES, transition_action, update_action
 from .questions import answer_question
 from .schemas import DemoMeetingResponse, Meeting, Segment, Workspace
 from .search import rebuild_fts_index, search_segments
@@ -666,6 +674,117 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(error)) from error
         return ProposalReviewResponse(proposal=_proposal_response(session, reviewed))
 
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/actions",
+        response_model=ProjectActionListResponse,
+    )
+    def list_project_actions(
+        workspace_id: str,
+        action_status: str | None = Query(default=None, alias="status"),
+        session: Session = Depends(get_session),
+    ) -> ProjectActionListResponse:
+        if action_status is not None and action_status not in ACTION_STATUSES:
+            raise HTTPException(status_code=422, detail="Unsupported action status")
+        query = select(ProjectActionModel).where(
+            ProjectActionModel.workspace_id == workspace_id
+        )
+        if action_status is not None:
+            query = query.where(ProjectActionModel.status == action_status)
+        actions = session.scalars(
+            query.order_by(ProjectActionModel.created_at, ProjectActionModel.id)
+        ).all()
+        return ProjectActionListResponse(
+            actions=[_project_action_response(session, action) for action in actions]
+        )
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/actions/{action_id}",
+        response_model=ProjectActionResponse,
+    )
+    def get_project_action(
+        workspace_id: str,
+        action_id: str,
+        session: Session = Depends(get_session),
+    ) -> ProjectActionResponse:
+        action = session.get(ProjectActionModel, action_id)
+        if action is None or action.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Project action not found")
+        return _project_action_response(session, action)
+
+    @app.patch(
+        "/api/v1/workspaces/{workspace_id}/actions/{action_id}",
+        response_model=ProjectActionResponse,
+    )
+    def edit_project_action(
+        workspace_id: str,
+        action_id: str,
+        payload: ProjectActionUpdateRequest,
+        session: Session = Depends(get_session),
+    ) -> ProjectActionResponse:
+        action = session.get(ProjectActionModel, action_id)
+        if action is None or action.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Project action not found")
+        provided = payload.model_fields_set - {"actor"}
+        try:
+            update_action(
+                session,
+                action=action,
+                actor=payload.actor,
+                title=payload.title,
+                topic_label=payload.topic_label,
+                owner_person_id=payload.owner_person_id,
+                due_date=(payload.due_date.isoformat() if payload.due_date else None),
+                provided_fields=provided,
+            )
+            session.commit()
+        except ValueError as error:
+            session.rollback()
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return _project_action_response(session, action)
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/actions/{action_id}/status",
+        response_model=ProjectActionResponse,
+    )
+    def change_project_action_status(
+        workspace_id: str,
+        action_id: str,
+        payload: ProjectActionStatusRequest,
+        session: Session = Depends(get_session),
+    ) -> ProjectActionResponse:
+        action = session.get(ProjectActionModel, action_id)
+        if action is None or action.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Project action not found")
+        try:
+            transition_action(
+                session,
+                action=action,
+                actor=payload.actor,
+                status=payload.status,
+            )
+            session.commit()
+        except ValueError as error:
+            session.rollback()
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return _project_action_response(session, action)
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/actions/{action_id}/history",
+        response_model=ProjectActionHistoryResponse,
+    )
+    def project_action_history(
+        workspace_id: str,
+        action_id: str,
+        session: Session = Depends(get_session),
+    ) -> ProjectActionHistoryResponse:
+        action = session.get(ProjectActionModel, action_id)
+        if action is None or action.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Project action not found")
+        return ProjectActionHistoryResponse(
+            action_id=action.id,
+            events=[_project_action_event_response(event) for event in action.events],
+        )
+
     return app
 
 
@@ -712,6 +831,55 @@ def _proposal_response(
             )
             for link in proposal.evidence_links
         ],
+    )
+
+
+def _project_action_event_response(event) -> ProjectActionEventResponse:
+    return ProjectActionEventResponse(
+        id=event.id,
+        event_type=event.event_type,
+        actor=event.actor,
+        old_value=json.loads(event.old_json),
+        new_value=json.loads(event.new_json),
+        sequence=event.sequence,
+        created_at=event.created_at,
+    )
+
+
+def _project_action_response(
+    session: Session, action: ProjectActionModel
+) -> ProjectActionResponse:
+    proposal = action.source_proposal
+    return ProjectActionResponse(
+        id=action.id,
+        workspace_id=action.workspace_id,
+        source_proposal_id=action.source_proposal_id,
+        title=action.title,
+        topic_label=action.topic_label,
+        owner_person_id=action.owner_person_id,
+        owner_name=action.owner.display_name if action.owner else None,
+        due_date=(date.fromisoformat(action.due_date) if action.due_date else None),
+        status=action.status,
+        source_segment_ids=[link.segment_id for link in proposal.evidence_links],
+        evidence=[
+            ProposalEvidenceResponse(
+                id=link.id,
+                segment_id=link.segment_id,
+                meeting_id=link.segment.transcript.meeting_id,
+                speaker=(
+                    link.segment.speaker_person.display_name
+                    if link.segment.speaker_person
+                    else "Unknown"
+                ),
+                raw_text=link.segment.raw_text,
+                line_number=link.segment.line_number,
+                timestamp_ms=link.segment.timestamp_ms,
+                role=link.role,
+                quoted_span=link.quoted_span,
+            )
+            for link in proposal.evidence_links
+        ],
+        events=[_project_action_event_response(event) for event in action.events],
     )
 
 

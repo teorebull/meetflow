@@ -95,6 +95,70 @@ h2 {
   margin-top: 24px;
 }
 
+.action-list {
+  display: grid;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.project-action {
+  padding: 16px;
+  border: 1px solid #b9d8c6;
+  border-left: 3px solid #39815a;
+  background: #f5fbf7;
+}
+
+.project-action h3 {
+  margin-bottom: 4px;
+}
+
+.action-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.action-controls label,
+.action-edit-grid label {
+  display: grid;
+  gap: 4px;
+  color: #687087;
+  font-size: 0.9rem;
+}
+
+.action-controls select,
+.action-controls button,
+.action-edit-grid input {
+  padding: 8px 12px;
+  border: 1px solid #b9d8c6;
+  border-radius: 8px;
+  font: inherit;
+}
+
+.action-controls button {
+  color: #24583c;
+  background: white;
+  cursor: pointer;
+}
+
+.action-edit-grid {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.action-history {
+  margin-top: 16px;
+  color: #687087;
+}
+
+.action-history summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
 .proposal {
   padding: 16px;
   border: 1px solid #e3c98b;

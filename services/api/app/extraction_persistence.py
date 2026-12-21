@@ -24,6 +24,7 @@ from .models import (
     ReviewActionModel,
     SegmentModel,
 )
+from .project_actions import create_action_from_proposal
 
 
 def _now() -> datetime:
@@ -162,7 +163,10 @@ def review_proposal(
     if proposal is None:
         raise LookupError(f"Proposal {proposal_id!r} not found")
     if proposal.review_state in {"accepted", "rejected"}:
-        if action == proposal.review_state:
+        if (
+            (proposal.review_state == "accepted" and action == "accept")
+            or (proposal.review_state == "rejected" and action == "reject")
+        ):
             return proposal
         raise ValueError(f"Proposal is already {proposal.review_state}")
     if action not in {"accept", "reject", "edit"}:
@@ -219,6 +223,8 @@ def review_proposal(
 
     proposal.review_state = new_state
     proposal.updated_at = _now()
+    if action == "accept":
+        create_action_from_proposal(session, proposal=proposal, actor=actor)
     session.add(
         ReviewActionModel(
             id=f"review-{proposal.id}-{len(proposal.review_actions) + 1}",

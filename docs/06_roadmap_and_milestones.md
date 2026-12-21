@@ -90,14 +90,25 @@ and append-only transcript corrections are also implemented. Retention metadata,
 explicit confirmed deletion, and an injected-only remote transcription boundary
 are implemented. Speaker diarization remains intentionally deferred.
 
-## Milestone 6 - Review-before-action integration
+## Milestone 6 - Review-before-action workflow - In progress
 
-- Draft GitHub issue descriptions from accepted commitments.
-- Display exact target repository/title/body, require user confirmation.
-- Use GitHub official API with least-privilege tokens.
-- Retry/idempotency/reconciliation; report actual success or failure.
+- Review extracted proposals with evidence before accepting them as work.
+- Create internal project actions from accepted proposals.
+- Manage action title, topic, owner, deadline, and lifecycle status inside MeetFlow.
+- Preserve append-only action history and source citations.
+- Defer GitHub, Jira, Linear, and other external integrations until the internal
+  workflow is trusted.
 
-**Definition of done:** one approved issue can be created in a test repo, confirmed via response, and linked back to source evidence. No automatic external writes.
+**Implemented so far:** accepted proposals create one idempotent internal action
+with evidence; rejected proposals create no action; action edits and status
+transitions are append-only and workspace-scoped; and action history is exposed
+through the API. The frontend review queue and internal action list expose the
+same evidence, editing, status, and history workflow. External integrations
+remain deferred.
+
+**Definition of done:** a user can review an evidence-linked proposal, accept it
+as an internal action, edit and track it, and inspect its complete history without
+any external API call or fabricated owner/deadline.
 
 ## Milestone 7 - Downloadable release and portfolio polish
 
