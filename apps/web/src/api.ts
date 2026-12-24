@@ -1,14 +1,18 @@
 import type {
   CommitmentTimeline,
+  ActivityGraphResponse,
+  CommitmentLifecycle,
   DemoMeetingResponse,
   ExtractionProposal,
   ExtractionProposalListResponse,
+  ExtractionRunResponse,
   EvidenceSegment,
   PersonTimeline,
   ProjectAction,
   ProjectActionListResponse,
   Recording,
   RecordingListResponse,
+  LiveTranscriptionSession,
   TranscriptResponse,
   TopicTimeline,
   WorkspaceOverview,
@@ -106,17 +110,57 @@ export async function uploadRecording(
   return (await response.json()) as Recording;
 }
 
+export async function startLiveTranscription(
+  workspaceId: string,
+  metadata: {
+    title: string;
+    startedAt: string;
+    timezone: string;
+    provider: "gemini" | "fixture" | "faster-whisper";
+  },
+): Promise<LiveTranscriptionSession> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/live-transcriptions`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: metadata.title,
+        started_at: metadata.startedAt,
+        timezone: metadata.timezone,
+        provider: metadata.provider,
+        consent_confirmed: true,
+      }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to start live transcription (${response.status})`);
+  }
+  return (await response.json()) as LiveTranscriptionSession;
+}
+
+export function connectLiveTranscription(
+  workspaceId: string,
+  sessionId: string,
+): WebSocket {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return new WebSocket(
+    `${protocol}//${window.location.host}/api/v1/workspaces/${workspaceId}/live-transcriptions/${sessionId}/stream`,
+  );
+}
+
 export async function transcribeRecording(
   workspaceId: string,
   recordingId: string,
-  provider: "fixture" | "faster-whisper",
+  provider: "fixture" | "faster-whisper" | "gemini",
+  model?: string,
 ): Promise<TranscriptResponse> {
   const response = await fetch(
     `/api/v1/workspaces/${workspaceId}/recordings/${recordingId}/transcribe`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider, model_size: "tiny" }),
+      body: JSON.stringify({ provider, model_size: "tiny", ...(model ? { model } : {}) }),
     },
   );
   if (!response.ok) {
@@ -194,6 +238,50 @@ export async function fetchPaginationTimeline(): Promise<CommitmentTimeline> {
   return (await response.json()) as CommitmentTimeline;
 }
 
+export async function fetchActivityGraph(
+  workspaceId: string,
+): Promise<ActivityGraphResponse> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/activity-graph`,
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to load activity graph (${response.status})`);
+  }
+  return (await response.json()) as ActivityGraphResponse;
+}
+
+export async function downloadWorkspaceExport(
+  workspaceId: string,
+  format: "json" | "markdown",
+): Promise<void> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/export?format=${format}`,
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to export workspace (${response.status})`);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `meetflow-${workspaceId}.${format === "json" ? "json" : "md"}`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function fetchCommitmentLifecycle(
+  workspaceId: string,
+  commitmentId: string,
+): Promise<CommitmentLifecycle> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/commitments/${commitmentId}/lifecycle`,
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to load commitment lifecycle (${response.status})`);
+  }
+  return (await response.json()) as CommitmentLifecycle;
+}
+
 export async function fetchPersonTimeline(
   workspaceId: string,
   personId: string,
@@ -223,7 +311,9 @@ export async function fetchTopicTimeline(
 export async function askQuestion(
   workspaceId: string,
   question: string,
-  options: { provider: "fixture" | "ollama"; model?: string } = { provider: "fixture" },
+  options: { provider: "fixture" | "ollama" | "gemini"; model?: string } = {
+    provider: "fixture",
+  },
 ): Promise<QuestionResponse> {
   const response = await fetch(`/api/v1/workspaces/${workspaceId}/questions`, {
     method: "POST",
@@ -248,6 +338,14 @@ export async function fetchOllamaModels(): Promise<OllamaModelListResponse> {
   const response = await fetch("/api/v1/models/ollama");
   if (!response.ok) {
     throw new Error(`Unable to load Ollama models (${response.status})`);
+  }
+  return (await response.json()) as OllamaModelListResponse;
+}
+
+export async function fetchGeminiModels(): Promise<OllamaModelListResponse> {
+  const response = await fetch("/api/v1/models/gemini");
+  if (!response.ok) {
+    throw new Error(`Unable to load Gemini models (${response.status})`);
   }
   return (await response.json()) as OllamaModelListResponse;
 }
@@ -327,6 +425,29 @@ export async function reviewProposal(
     throw new Error(`Unable to review proposal (${response.status})`);
   }
   return ((await response.json()) as { proposal: ExtractionProposal }).proposal;
+}
+
+export async function runExtraction(
+  workspaceId: string,
+  provider: "fixture" | "gemini",
+  model?: string,
+): Promise<ExtractionRunResponse> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/extraction-runs`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider,
+        ...(model ? { model } : {}),
+      }),
+    },
+  );
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Unable to run extraction (${response.status}): ${detail}`);
+  }
+  return (await response.json()) as ExtractionRunResponse;
 }
 
 export async function fetchProjectActions(

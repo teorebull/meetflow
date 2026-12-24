@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
+import subprocess
+import tempfile
 import wave
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -58,6 +61,18 @@ class LocalTranscriptionProvider(Protocol):
         """Transcribe a local file without mutating the database."""
 
 
+class LiveTranscriptionProvider(Protocol):
+    def transcribe_chunk(
+        self,
+        audio_data: bytes,
+        *,
+        media_type: str,
+        offset_ms: int,
+        model_size: str = "tiny",
+    ) -> list[TranscribedSegment]:
+        """Transcribe one provisional microphone chunk without persistence."""
+
+
 class FixtureTranscriptionProvider:
     """Deterministic local provider used without model downloads or network calls."""
 
@@ -74,6 +89,75 @@ class FixtureTranscriptionProvider:
                 text="Synthetic local transcription segment",
             )
         ]
+
+
+class FixtureLiveTranscriptionProvider:
+    """Deterministic live provider used without model downloads or network calls."""
+
+    def transcribe_chunk(
+        self,
+        audio_data: bytes,
+        *,
+        media_type: str,
+        offset_ms: int,
+        model_size: str = "tiny",
+    ) -> list[TranscribedSegment]:
+        del media_type, model_size
+        if not audio_data:
+            return []
+        return [
+            TranscribedSegment(
+                start_ms=offset_ms,
+                end_ms=offset_ms + 2000,
+                text="Synthetic live transcription segment",
+            )
+        ]
+
+
+class FasterWhisperLiveTranscriptionProvider:
+    """Optional local adapter for provisional microphone chunks."""
+
+    def transcribe_chunk(
+        self,
+        audio_data: bytes,
+        *,
+        media_type: str,
+        offset_ms: int,
+        model_size: str = "tiny",
+    ) -> list[TranscribedSegment]:
+        import tempfile
+
+        suffix = ".webm" if "webm" in media_type else ".audio"
+        with tempfile.NamedTemporaryFile(suffix=suffix) as temporary:
+            temporary.write(audio_data)
+            temporary.flush()
+            segments = FasterWhisperTranscriptionProvider().transcribe(
+                Path(temporary.name), model_size=model_size
+            )
+        return [
+            TranscribedSegment(
+                start_ms=segment.start_ms + offset_ms,
+                end_ms=segment.end_ms + offset_ms,
+                text=segment.text,
+                speaker=segment.speaker,
+            )
+            for segment in segments
+        ]
+
+
+class PrecomputedTranscriptionProvider:
+    """Provider bridge for segments already returned by a remote adapter."""
+
+    def __init__(self, segments: list[TranscribedSegment]) -> None:
+        self._segments = segments
+
+    def transcribe(
+        self, audio_path: Path, *, model_size: str = "tiny"
+    ) -> list[TranscribedSegment]:
+        del model_size
+        if not audio_path.exists():
+            raise TranscriptionError("Recording file is missing")
+        return self._segments
 
 
 class FasterWhisperTranscriptionProvider:
@@ -146,6 +230,52 @@ def recording_duration_ms(data: bytes, media_type: str) -> int | None:
         return None
 
 
+def normalize_live_audio(data: bytes, media_type: str) -> tuple[bytes, str, str]:
+    """Normalize browser live audio into a playable local WAV when possible.
+
+    Chromium can emit a WebM/Opus blob whose final packet is malformed when a
+    recorder is stopped immediately after another recorder on the same stream.
+    FFmpeg safely decodes the valid portion and writes a self-contained WAV,
+    which gives browsers a reliable seekable recording instead of persisting a
+    corrupt WebM container.
+    """
+
+    if media_type != "audio/webm" or not data.startswith(b"\x1a\x45\xdf\xa3"):
+        return data, media_type, "webm" if media_type == "audio/webm" else "audio"
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise AudioValidationError(
+            "ffmpeg is required to normalize the live WebM recording"
+        )
+    with tempfile.TemporaryDirectory(prefix="meetflow-live-") as temporary_dir:
+        source = Path(temporary_dir) / "source.webm"
+        target = Path(temporary_dir) / "normalized.wav"
+        source.write_bytes(data)
+        result = subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(source),
+                "-vn",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0 or not target.exists() or target.stat().st_size <= 44:
+            detail = result.stderr.strip() or "unknown ffmpeg error"
+            raise AudioValidationError(f"Unable to normalize live audio: {detail}")
+        return target.read_bytes(), "audio/wav", "wav"
 def _safe_filename(filename: str) -> str:
     name = Path(filename).name
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name)

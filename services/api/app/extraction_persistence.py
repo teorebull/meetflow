@@ -11,9 +11,12 @@ from typing import Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .commitment_events import apply_accepted_proposal_to_commitment_history
 from .extraction import (
     ExtractionCandidate,
+    ExtractionEvidenceBundle,
     ExtractionProvider,
+    build_evidence_bundle,
     validate_evidence_references,
 )
 from .ingestion.transcript_parser import ParsedSegment
@@ -68,6 +71,23 @@ def _parsed_segments(
     ]
 
 
+def build_workspace_evidence_bundle(
+    session: Session,
+    workspace_id: str,
+    *,
+    max_segments: int = 40,
+    max_characters: int = 12_000,
+) -> ExtractionEvidenceBundle:
+    """Build a bounded bundle using only evidence from one workspace."""
+
+    return build_evidence_bundle(
+        _parsed_segments(session, workspace_id),
+        workspace_id=workspace_id,
+        max_segments=max_segments,
+        max_characters=max_characters,
+    )
+
+
 def create_extraction_run(
     session: Session,
     *,
@@ -86,8 +106,14 @@ def create_extraction_run(
             raise ValueError(f"Extraction run {run_id!r} belongs elsewhere")
         return existing
 
-    segments = _parsed_segments(session, workspace_id)
-    candidates = _run_provider(provider, segments, workspace_id)
+    bundle = build_workspace_evidence_bundle(session, workspace_id)
+    segments = list(bundle.segments)
+    candidates = _run_provider(
+        provider,
+        segments,
+        workspace_id,
+        context=bundle.context(),
+    )
     validate_evidence_references(candidates, segments)
     segment_by_id = {segment.id: segment for segment in segments}
     now = _now()
@@ -142,13 +168,17 @@ def _run_provider(
     provider: ExtractionProvider,
     segments: Sequence[ParsedSegment],
     workspace_id: str,
+    context: dict[str, object] | None = None,
 ) -> list[ExtractionCandidate]:
     """Run the async provider from the synchronous local application boundary."""
 
     import asyncio
 
     async def run() -> list[ExtractionCandidate]:
-        return await provider.extract(segments, {"workspace_id": workspace_id})
+        provider_context = {"workspace_id": workspace_id}
+        if context is not None:
+            provider_context.update(context)
+        return await provider.extract(segments, provider_context)
 
     try:
         asyncio.get_running_loop()
@@ -236,6 +266,7 @@ def review_proposal(
     proposal.review_state = new_state
     proposal.updated_at = _now()
     if action == "accept":
+        apply_accepted_proposal_to_commitment_history(session, proposal=proposal)
         create_action_from_proposal(session, proposal=proposal, actor=actor)
     session.add(
         ReviewActionModel(

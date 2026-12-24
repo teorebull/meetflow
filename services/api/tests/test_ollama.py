@@ -62,6 +62,7 @@ def test_model_routes_report_installed_models(monkeypatch, tmp_path: Path) -> No
 def test_model_routes_report_unavailable_ollama(monkeypatch, tmp_path: Path) -> None:
     from app.ollama import OllamaError
 
+    monkeypatch.setenv("MEETFLOW_MODEL_PROVIDER", "ollama")
     monkeypatch.setattr(
         "app.main.OllamaClient",
         lambda: type(

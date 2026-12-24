@@ -9,10 +9,12 @@ from app.extraction import (
     ExtractionValidationError,
     FixtureExtractionProvider,
     StructuredOutputExtractionProvider,
+    build_evidence_bundle,
     validate_evidence_references,
 )
-from app.extraction_persistence import _run_provider
+from app.extraction_persistence import _run_provider, build_workspace_evidence_bundle
 from app.ingestion import parse_transcript
+from app.main import create_app
 
 FIXTURES = Path(__file__).parents[3] / "data" / "fixtures" / "project_alpha"
 
@@ -89,6 +91,49 @@ def test_evidence_validation_rejects_missing_segment() -> None:
 
     with pytest.raises(ExtractionValidationError, match="missing-segment"):
         validate_evidence_references(candidates=[candidate], segments=[])
+
+
+def test_evidence_bundle_is_bounded_without_truncating_source_text() -> None:
+    segments = _project_alpha_segments()
+
+    bundle = build_evidence_bundle(
+        segments,
+        workspace_id="project-alpha",
+        max_segments=2,
+        max_characters=10_000,
+    )
+
+    assert bundle.segment_ids == ("alpha-m1-s001", "alpha-m1-s002")
+    assert bundle.omitted_segment_count == len(segments) - 2
+    assert bundle.segments[0].raw_text == segments[0].raw_text
+    assert bundle.context()["workspace_id"] == "project-alpha"
+
+
+def test_evidence_bundle_skips_segments_that_exceed_character_budget() -> None:
+    segments = _project_alpha_segments()
+
+    bundle = build_evidence_bundle(
+        segments,
+        workspace_id="project-alpha",
+        max_segments=40,
+        max_characters=len(segments[0].raw_text),
+    )
+
+    assert bundle.segment_ids == (segments[0].id,)
+    assert bundle.character_count == len(segments[0].raw_text)
+    assert bundle.omitted_segment_count == len(segments) - 1
+
+
+def test_workspace_evidence_bundle_does_not_cross_workspace(tmp_path: Path) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'evidence.db'}", seed_demo=True)
+
+    with app.state.database.session_factory() as session:
+        project_bundle = build_workspace_evidence_bundle(session, "project-alpha")
+        other_bundle = build_workspace_evidence_bundle(session, "other-workspace")
+
+    assert project_bundle.segments
+    assert all(segment.id.startswith("alpha-") for segment in project_bundle.segments)
+    assert other_bundle.segments == ()
 
 
 @pytest.mark.anyio

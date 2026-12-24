@@ -7,6 +7,7 @@ whether a proposal becomes an accepted project-memory fact.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date
 from typing import Literal, Mapping, Protocol, Sequence
 
@@ -58,6 +59,62 @@ class ExtractionCandidate(BaseModel):
 
 class ExtractionValidationError(ValueError):
     """Raised when a proposal points outside the supplied source evidence."""
+
+
+@dataclass(frozen=True)
+class ExtractionEvidenceBundle:
+    """Bounded, workspace-scoped evidence supplied to an extractor."""
+
+    workspace_id: str
+    segments: tuple[ParsedSegment, ...]
+    omitted_segment_count: int
+    character_count: int
+
+    @property
+    def segment_ids(self) -> tuple[str, ...]:
+        return tuple(segment.id for segment in self.segments)
+
+    def context(self) -> dict[str, object]:
+        return {
+            "workspace_id": self.workspace_id,
+            "evidence_segment_ids": self.segment_ids,
+            "evidence_segment_count": len(self.segments),
+            "evidence_character_count": self.character_count,
+            "omitted_segment_count": self.omitted_segment_count,
+        }
+
+
+def build_evidence_bundle(
+    segments: Sequence[ParsedSegment],
+    *,
+    workspace_id: str,
+    max_segments: int = 40,
+    max_characters: int = 12_000,
+) -> ExtractionEvidenceBundle:
+    """Select deterministic evidence without truncating immutable source text."""
+
+    if max_segments < 1 or max_characters < 1:
+        raise ValueError("Evidence limits must be positive")
+
+    selected: list[ParsedSegment] = []
+    character_count = 0
+    omitted = 0
+    for segment in segments:
+        if len(selected) >= max_segments:
+            omitted += 1
+            continue
+        segment_size = len(segment.raw_text)
+        if character_count + segment_size > max_characters:
+            omitted += 1
+            continue
+        selected.append(segment)
+        character_count += segment_size
+    return ExtractionEvidenceBundle(
+        workspace_id=workspace_id,
+        segments=tuple(selected),
+        omitted_segment_count=omitted,
+        character_count=character_count,
+    )
 
 
 def validate_evidence_references(

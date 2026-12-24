@@ -2,11 +2,15 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   askQuestion,
+  fetchActivityGraph,
   correctTranscriptSegment,
   deleteRecording,
+  downloadWorkspaceExport,
   fetchDemoMeeting,
   fetchEvidenceSegment,
   fetchPaginationTimeline,
+  fetchCommitmentLifecycle,
+  fetchGeminiModels,
   fetchModelStatus,
   fetchOllamaModels,
   fetchProjectActions,
@@ -17,16 +21,22 @@ import {
   fetchTopicTimeline,
   fetchWorkspaceOverview,
   fetchWorkspaceMeetings,
+  connectLiveTranscription,
   reviewProposal,
+  runExtraction,
   setProjectActionStatus,
   setRecordingRetention,
   searchSegments,
+  startLiveTranscription,
   transcribeRecording,
   uploadRecording,
   updateProjectAction,
 } from "./api";
+import { ActivityGraph } from "./ActivityGraph";
 import type {
+  ActivityGraphResponse,
   CommitmentTimeline,
+  CommitmentLifecycle,
   DemoMeetingResponse,
   ExtractionProposal,
   EvidenceSegment,
@@ -38,6 +48,8 @@ import type {
   ModelStatusResponse,
   OllamaModel,
   Recording,
+  LiveTranscriptionSession,
+  Segment,
   TranscriptResponse,
   WorkspaceOverview,
 } from "./types";
@@ -47,8 +59,12 @@ import "./styles.css";
 export function App() {
   const [data, setData] = useState<DemoMeetingResponse | null>(null);
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
+  const [activityGraph, setActivityGraph] = useState<ActivityGraphResponse | null>(null);
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [recordingTranscript, setRecordingTranscript] = useState<TranscriptResponse | null>(null);
+  const [liveSession, setLiveSession] = useState<LiveTranscriptionSession | null>(null);
+  const [liveSegments, setLiveSegments] = useState<Segment[]>([]);
+  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
   const [editingAudioSegmentId, setEditingAudioSegmentId] = useState<string | null>(null);
   const [audioCorrection, setAudioCorrection] = useState("");
   const [retentionDate, setRetentionDate] = useState("");
@@ -56,23 +72,32 @@ export function App() {
   const [audioTitle, setAudioTitle] = useState("");
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [transcriptionProvider, setTranscriptionProvider] = useState<
-    "fixture" | "faster-whisper"
+    "fixture" | "faster-whisper" | "gemini"
   >("faster-whisper");
   const [isUploadingAudio, setIsUploadingAudio] = useState(false);
   const [transcribingRecordingId, setTranscribingRecordingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const liveRecorderRef = useRef<MediaRecorder | null>(null);
+  const liveFinalRecorderRef = useRef<MediaRecorder | null>(null);
+  const liveSocketRef = useRef<WebSocket | null>(null);
+  const liveStreamRef = useRef<MediaStream | null>(null);
+  const liveTimerRef = useRef<number | null>(null);
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const lastLoadAttempt = useRef<number | null>(null);
   const [timeline, setTimeline] = useState<CommitmentTimeline | null>(null);
+  const [commitmentLifecycle, setCommitmentLifecycle] = useState<CommitmentLifecycle | null>(null);
   const [personTimeline, setPersonTimeline] = useState<PersonTimeline | null>(null);
   const [topicTimeline, setTopicTimeline] = useState<TopicTimeline | null>(null);
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [question, setQuestion] = useState("What did Anna originally promise?");
   const [answer, setAnswer] = useState<QuestionResponse | null>(null);
-  const [modelProvider, setModelProvider] = useState<"fixture" | "ollama">("fixture");
+  const [modelProvider, setModelProvider] = useState<
+    "fixture" | "ollama" | "gemini"
+  >("fixture");
   const [selectedModel, setSelectedModel] = useState("");
   const [ollamaModels, setOllamaModels] = useState<OllamaModel[]>([]);
+  const [geminiModels, setGeminiModels] = useState<OllamaModel[]>([]);
   const [modelStatus, setModelStatus] = useState<ModelStatusResponse | null>(null);
   const [resolvedEvidence, setResolvedEvidence] = useState<EvidenceSegment | null>(null);
   const [searchText, setSearchText] = useState("");
@@ -89,6 +114,7 @@ export function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [reviewingProposalId, setReviewingProposalId] = useState<string | null>(null);
+  const [isRunningExtraction, setIsRunningExtraction] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -103,6 +129,7 @@ export function App() {
         return Promise.all([
           fetchPaginationTimeline(),
           fetchWorkspaceMeetings(meeting.workspace.id),
+          fetchActivityGraph(meeting.workspace.id),
           fetchRecordings(meeting.workspace.id),
           fetchProposals(meeting.workspace.id, true),
           fetchProjectActions(meeting.workspace.id),
@@ -111,20 +138,22 @@ export function App() {
           fetchTopicTimeline(meeting.workspace.id, "api-pagination"),
         ]);
       })
-      .then(async ([commitmentTimeline, meetingList, recordingList, proposalList, actionList, workspaceOverview, person, topic]) => {
+      .then(async ([commitmentTimeline, meetingList, graph, recordingList, proposalList, actionList, workspaceOverview, person, topic]) => {
         setTimeline(commitmentTimeline);
         setMeetings(meetingList.meetings);
+        setActivityGraph(graph);
         setRecordings(recordingList.recordings);
         setProposals(proposalList.proposals);
         setActions(actionList.actions);
         setOverview(workspaceOverview);
         setPersonTimeline(person);
         setTopicTimeline(topic);
-        if (recordingList.recordings[0]?.status === "transcribed") {
+        const newestRecording = recordingList.recordings.at(-1);
+        if (newestRecording?.status === "transcribed") {
           setRecordingTranscript(
             await fetchRecordingTranscript(
               "project-alpha",
-              recordingList.recordings[0].id,
+              newestRecording.id,
             ),
           );
         }
@@ -138,14 +167,25 @@ export function App() {
   }, [loadAttempt]);
 
   useEffect(() => {
-    Promise.all([fetchModelStatus(), fetchOllamaModels()])
-      .then(([status, modelList]) => {
+    Promise.all([fetchModelStatus(), fetchOllamaModels(), fetchGeminiModels()])
+      .then(([status, modelList, geminiList]) => {
         setModelStatus(status);
         setOllamaModels(modelList.models);
-        if (status.provider === "ollama" || status.provider === "fixture") {
+        setGeminiModels(geminiList.models);
+        if (
+          status.provider === "ollama" ||
+          status.provider === "gemini" ||
+          status.provider === "fixture"
+        ) {
           setModelProvider(status.provider);
         }
-        setSelectedModel(status.selected_model ?? modelList.models[0]?.name ?? "");
+        setSelectedModel(
+          status.selected_model ??
+            (status.provider === "gemini"
+              ? geminiList.models[0]?.name
+              : modelList.models[0]?.name) ??
+            "",
+        );
       })
       .catch((reason: unknown) => {
         setModelStatus({
@@ -154,9 +194,18 @@ export function App() {
           ollama_available: false,
           selected_model: null,
           error: reason instanceof Error ? reason.message : "Unable to load model status",
+          gemini_available: false,
+          gemini_model: null,
         });
       });
   }, []);
+
+  useEffect(() => {
+    if (!data) return;
+    fetchCommitmentLifecycle(data.workspace.id, "c-api-pagination")
+      .then(setCommitmentLifecycle)
+      .catch(() => setCommitmentLifecycle(null));
+  }, [data]);
 
   async function handleAsk(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -167,7 +216,7 @@ export function App() {
       setAnswer(
         await askQuestion(data.workspace.id, question, {
           provider: modelProvider,
-          ...(modelProvider === "ollama" && selectedModel
+          ...(modelProvider !== "fixture" && selectedModel
             ? { model: selectedModel }
             : {}),
         }),
@@ -179,10 +228,45 @@ export function App() {
     }
   }
 
+  async function handleRunExtraction() {
+    if (!data) return;
+    setIsRunningExtraction(true);
+    setError(null);
+    try {
+      const provider = modelProvider === "gemini" ? "gemini" : "fixture";
+      const run = await runExtraction(
+        data.workspace.id,
+        provider,
+        provider === "gemini" ? selectedModel : undefined,
+      );
+      setProposals((current) => {
+        const byId = new Map(current.map((proposal) => [proposal.id, proposal]));
+        for (const proposal of run.proposals) byId.set(proposal.id, proposal);
+        return [...byId.values()];
+      });
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to run extraction");
+    } finally {
+      setIsRunningExtraction(false);
+    }
+  }
+
   async function openEvidence(segmentId: string) {
     if (!data) return;
     try {
-      setResolvedEvidence(await fetchEvidenceSegment(data.workspace.id, segmentId));
+      setSelectedSegmentId(segmentId);
+      const evidence = await fetchEvidenceSegment(data.workspace.id, segmentId);
+      setResolvedEvidence(evidence);
+      const audioSegment = recordingTranscript?.segments.find(
+        (segment) => segment.id === segmentId,
+      );
+      if (audioSegment && audioRef.current) {
+        audioRef.current.currentTime = audioSegment.timestamp_ms / 1000;
+      }
+      document.getElementById("commitments")?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Unable to resolve evidence");
     }
@@ -267,6 +351,115 @@ export function App() {
     }
   }
 
+  async function startLiveMicrophone() {
+    if (!data || liveSession) return;
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const session = await startLiveTranscription(data.workspace.id, {
+        title: "Live microphone meeting",
+        startedAt: new Date().toISOString(),
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        provider: "gemini",
+      });
+      const socket = connectLiveTranscription(data.workspace.id, session.id);
+      liveStreamRef.current = stream;
+      liveSocketRef.current = socket;
+      setLiveSession(session);
+      setLiveSegments([]);
+      setLiveElapsedSeconds(0);
+      socket.onmessage = (event) => {
+        const update = JSON.parse(event.data) as LiveTranscriptionSession;
+        setLiveSession(update);
+        setLiveSegments(
+          update.status === "finalized"
+            ? update.finalized_segments
+            : update.provisional_segments,
+        );
+        if (update.status === "finalized" && update.recording_id && data) {
+          void Promise.all([
+            fetchRecordings(data.workspace.id),
+            fetchRecordingTranscript(data.workspace.id, update.recording_id),
+          ]).then(([recordingList, transcript]) => {
+            setRecordings(recordingList.recordings);
+            setRecordingTranscript(transcript);
+          });
+        }
+      };
+      socket.onclose = () => {
+        liveStreamRef.current?.getTracks().forEach((track) => track.stop());
+        liveStreamRef.current = null;
+        liveSocketRef.current = null;
+        liveRecorderRef.current = null;
+        liveFinalRecorderRef.current = null;
+        if (liveTimerRef.current !== null) {
+          window.clearInterval(liveTimerRef.current);
+          liveTimerRef.current = null;
+        }
+      };
+      socket.onerror = () => {
+        setError("Live microphone connection failed");
+      };
+      socket.onopen = () => {
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : "audio/webm";
+        socket.send(JSON.stringify({ type: "configure", media_type: mimeType }));
+        const finalRecorder = new MediaRecorder(stream, { mimeType });
+        finalRecorder.ondataavailable = (event) => {
+          if (event.data.size > 0 && socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: "final_audio", media_type: mimeType }));
+            socket.send(event.data);
+          }
+        };
+        finalRecorder.onstop = () => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: "stop" }));
+          }
+        };
+        liveFinalRecorderRef.current = finalRecorder;
+        liveRecorderRef.current = finalRecorder;
+        finalRecorder.start();
+        liveTimerRef.current = window.setInterval(
+          () => setLiveElapsedSeconds((current) => current + 1),
+          1000,
+        );
+      };
+    } catch (reason: unknown) {
+      liveStreamRef.current?.getTracks().forEach((track) => track.stop());
+      setError(reason instanceof Error ? reason.message : "Unable to start microphone");
+    }
+  }
+
+  function toggleLivePause() {
+    const recorder = liveRecorderRef.current;
+    const socket = liveSocketRef.current;
+    if (!recorder || !socket || socket.readyState !== WebSocket.OPEN) return;
+    if (recorder.state === "recording") {
+      recorder.pause();
+      liveFinalRecorderRef.current?.pause();
+      socket.send(JSON.stringify({ type: "pause" }));
+      setLiveSession((current) => current && { ...current, status: "paused" });
+    } else if (recorder.state === "paused") {
+      recorder.resume();
+      liveFinalRecorderRef.current?.resume();
+      socket.send(JSON.stringify({ type: "resume" }));
+      setLiveSession((current) => current && { ...current, status: "recording" });
+    }
+  }
+
+  function stopLiveMicrophone() {
+    const recorder = liveRecorderRef.current;
+    if (!recorder) return;
+    if (recorder.state === "recording" || recorder.state === "paused") {
+      recorder.stop();
+    }
+    const finalRecorder = liveFinalRecorderRef.current;
+    if (finalRecorder?.state === "recording" || finalRecorder?.state === "paused") {
+      finalRecorder.stop();
+    }
+  }
+
   async function handleRecordingTranscription(recording: Recording) {
     if (!data) return;
     setError(null);
@@ -276,6 +469,7 @@ export function App() {
         data.workspace.id,
         recording.id,
         transcriptionProvider,
+        transcriptionProvider === "gemini" ? "gemini-transcribe-1" : undefined,
       );
       setRecordingTranscript(transcript);
       setRecordings((current) =>
@@ -424,7 +618,12 @@ export function App() {
   const selectedTimelineEvidence = timeline.events
     .flatMap((event) => event.evidence)
     .find((evidence) => evidence.segment_id === selectedSegmentId);
-  const selectedSegment = selectedTimelineEvidence ?? selectedDemoSegment;
+  const selectedSegment = selectedTimelineEvidence ?? resolvedEvidence ?? selectedDemoSegment;
+  const selectedSegmentLabel = selectedSegment
+    ? "segment_id" in selectedSegment
+      ? selectedSegment.segment_id
+      : selectedSegment.id
+    : null;
   const pendingProposalCount = proposals.filter(
     (proposal) => proposal.review_state === "proposed" || proposal.review_state === "needs_review",
   ).length;
@@ -502,6 +701,32 @@ export function App() {
               <div><span>Requires review</span><strong>{overview.review_count}</strong><small>{overview.review_count > 0 ? "Evidence needs attention" : "Queue is clear"}</small></div>
             </article>
           </section>
+          {activityGraph && (
+            <section className="card activity-graph-card" aria-labelledby="activity-graph-heading">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">Meeting activity</p>
+                  <h2 id="activity-graph-heading">Who contributed what, and when</h2>
+                </div>
+                <span className="review-count">Relevant statements</span>
+              </div>
+              <div className="activity-graph-actions">
+                <button
+                  type="button"
+                  onClick={() => void downloadWorkspaceExport(data.workspace.id, "markdown")}
+                >
+                  Export Markdown
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void downloadWorkspaceExport(data.workspace.id, "json")}
+                >
+                  Export JSON
+                </button>
+              </div>
+              <ActivityGraph graph={activityGraph} onEvidenceSelect={(segmentId) => void openEvidence(segmentId)} />
+            </section>
+          )}
 
           <section className="dashboard-panels" aria-label="Workspace activity">
             <article className="card dashboard-panel">
@@ -653,6 +878,7 @@ export function App() {
                   >
                     <option value="faster-whisper">Local Whisper</option>
                     <option value="fixture">Fixture demo</option>
+                    <option value="gemini">Gemini cloud</option>
                   </select>
                 </label>
                 <button
@@ -671,6 +897,65 @@ export function App() {
             ))
           )}
         </div>
+      </section>
+
+      <section className="card live-transcription-card" aria-labelledby="live-transcription-title">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Live microphone</p>
+            <h2 id="live-transcription-title">Record a live local session</h2>
+          </div>
+          <span className="local-badge">Microphone only</span>
+        </div>
+        {!liveSession ? (
+          <div className="live-start-controls">
+            <label className="consent-check">
+              <input type="checkbox" checked={consentConfirmed} onChange={(event) => setConsentConfirmed(event.target.checked)} />
+              I authorize microphone processing for this live session.
+            </label>
+            <button
+              className="primary-button"
+              disabled={!consentConfirmed}
+              type="button"
+              onClick={() => void startLiveMicrophone()}
+            >
+              Start live microphone
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="live-recording-tile">
+              <span className={liveSession.status === "recording" ? "live-indicator active" : "live-indicator"} />
+              <strong>{String(Math.floor(liveElapsedSeconds / 60)).padStart(2, "0")}:{String(liveElapsedSeconds % 60).padStart(2, "0")}</strong>
+            </div>
+            <div className="live-session-controls">
+              {liveSession.status !== "finalized" && (
+                <>
+                  <button type="button" onClick={toggleLivePause}>
+                    {liveSession.status === "paused" ? "Resume" : "Pause"}
+                  </button>
+                  <button className="secondary-button" type="button" onClick={stopLiveMicrophone}>
+                    Stop
+                  </button>
+                </>
+              )}
+              {liveSession.status === "finalized" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveSession(null);
+                    setLiveSegments([]);
+                  }}
+                >
+                  Start another session
+                </button>
+              )}
+            </div>
+            {liveSession.status === "finalized" && (
+              <p className="metadata">Recording saved and transcribed.</p>
+            )}
+          </>
+        )}
       </section>
 
       {recordingTranscript && (
@@ -694,9 +979,14 @@ export function App() {
             </button>
           </div>
           <audio
+            key={recordingTranscript.recording.id}
             controls
+            preload="auto"
             ref={audioRef}
             src={`/api/v1/workspaces/${data.workspace.id}/recordings/${recordingTranscript.recording.id}/audio`}
+            onError={() =>
+              setError("Unable to play this recording. Open a newer recording or re-record it.")
+            }
           />
           <div className="audio-transcript">
             {recordingTranscript.segments.map((segment) => (
@@ -749,13 +1039,23 @@ export function App() {
         </section>
       )}
 
-      <section className="card" id="review-center" aria-labelledby="review-title">
+        <section className="card" id="review-center" aria-labelledby="review-title">
         <div className="review-heading">
           <div>
             <p className="eyebrow">Review Center</p>
             <h2 id="review-title">{pendingProposalCount} proposals need review</h2>
           </div>
           <span className="review-count">{proposals.length} total</span>
+          <button
+            className="secondary-button"
+            disabled={isRunningExtraction}
+            type="button"
+            onClick={() => void handleRunExtraction()}
+          >
+            {isRunningExtraction
+              ? "Extracting…"
+              : `Run ${modelProvider === "gemini" ? "Gemini" : "fixture"} extraction`}
+          </button>
         </div>
         <div className="review-filters" role="group" aria-label="Review filters">
           {([
@@ -977,6 +1277,12 @@ export function App() {
           <span><small>Owner</small><strong>{timeline.current_owner_name ?? "Unknown owner"}</strong></span>
           <span><small>Due date</small><strong>{timeline.current_due_date ?? "Unknown"}</strong></span>
           <span><small>Status</small><strong>{timeline.current_status}</strong></span>
+          {commitmentLifecycle && (
+            <span>
+              <small>Lifecycle</small>
+              <strong>{commitmentLifecycle.lifecycle_state.replaceAll("_", " ")}</strong>
+            </span>
+          )}
           <span><small>Events</small><strong>{timeline.events.length} linked</strong></span>
         </div>
         <div className="timeline">
@@ -1009,7 +1315,7 @@ export function App() {
           <aside className="source-panel" aria-live="polite">
             <p className="eyebrow">Source evidence</p>
             <strong>
-              {selectedTimelineEvidence?.meeting_id ?? meeting.id} · {selectedSegment.id} · {selectedSegment.speaker}
+              {selectedTimelineEvidence?.meeting_id ?? resolvedEvidence?.meeting_title ?? meeting.id} · {selectedSegmentLabel} · {selectedSegment.speaker}
             </strong>
             <blockquote>{selectedSegment.raw_text}</blockquote>
             {selectedTimelineEvidence?.quoted_span && (
@@ -1082,11 +1388,14 @@ export function App() {
               <select
                 value={modelProvider}
                 onChange={(event) =>
-                  setModelProvider(event.target.value as "fixture" | "ollama")
+                  setModelProvider(
+                    event.target.value as "fixture" | "ollama" | "gemini",
+                  )
                 }
               >
                 <option value="fixture">Fixture (deterministic)</option>
                 <option value="ollama">Ollama (local)</option>
+                <option value="gemini">Gemini (cloud)</option>
               </select>
             </label>
             {modelProvider === "ollama" && (
@@ -1107,10 +1416,44 @@ export function App() {
                 </select>
               </label>
             )}
-            <p className={modelStatus?.ollama_available ? "model-status available" : "model-status"}>
-              {modelStatus?.ollama_available
-                ? `Ollama available · ${ollamaModels.length} installed model${ollamaModels.length === 1 ? "" : "s"}`
-                : `Ollama unavailable${modelStatus?.error ? ` · ${modelStatus.error}` : ""}`}
+            {modelProvider === "gemini" && (
+              <label>
+                Gemini model
+                <select
+                  disabled={!modelStatus?.gemini_available || geminiModels.length === 0}
+                  value={selectedModel}
+                  onChange={(event) => setSelectedModel(event.target.value)}
+                >
+                  {geminiModels.length === 0 ? (
+                    <option value="">No available Gemini models</option>
+                  ) : (
+                    geminiModels.map((model) => (
+                      <option key={model.name} value={model.name}>
+                        {model.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </label>
+            )}
+            <p
+              className={
+                (modelProvider === "gemini"
+                  ? modelStatus?.gemini_available
+                  : modelStatus?.ollama_available)
+                  ? "model-status available"
+                  : "model-status"
+              }
+            >
+              {(modelProvider === "gemini"
+                ? modelStatus?.gemini_available
+                : modelStatus?.ollama_available)
+                ? modelProvider === "gemini"
+                  ? `Gemini available · ${selectedModel || "configured model"}`
+                  : `Ollama available · ${ollamaModels.length} installed model${ollamaModels.length === 1 ? "" : "s"}`
+                : modelProvider === "gemini"
+                  ? `Gemini unavailable${modelStatus?.error ? ` · ${modelStatus.error}` : ""}`
+                  : `Ollama unavailable${modelStatus?.error ? ` · ${modelStatus.error}` : ""}`}
             </p>
           </div>
           <form className="question-form" onSubmit={handleAsk}>

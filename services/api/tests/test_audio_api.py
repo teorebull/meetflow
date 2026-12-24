@@ -100,6 +100,40 @@ def test_audio_import_and_fixture_transcription_are_idempotent(tmp_path: Path) -
     client.close()
 
 
+def test_gemini_transcription_provider_stores_timestamped_segments(
+    monkeypatch, tmp_path: Path
+) -> None:
+    app = create_app(
+        f"sqlite:///{tmp_path / 'gemini-audio.db'}",
+        seed_demo=False,
+        recording_dir=tmp_path / "recordings",
+    )
+    client = TestClient(app)
+    upload = _upload(client, _wav_bytes())
+    recording_id = upload.json()["id"]
+
+    class FakeGemini:
+        def __init__(self) -> None:
+            pass
+
+        def transcribe_audio(self, path, *, media_type, model):
+            assert path.exists()
+            assert media_type == "audio/wav"
+            assert model == "gemini-transcribe-1"
+            return [TranscribedSegment(0, 900, "Gemini transcription")]
+
+    monkeypatch.setattr("app.main.GeminiClient", FakeGemini)
+    response = client.post(
+        f"/api/v1/workspaces/project-alpha/recordings/{recording_id}/transcribe",
+        json={"provider": "gemini", "model": "gemini-transcribe-1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["segments"][0]["raw_text"] == "Gemini transcription"
+    assert response.json()["segments"][0]["end_timestamp_ms"] == 900
+    client.close()
+
+
 def test_audio_playback_and_transcript_correction_preserve_original_segment(
     tmp_path: Path,
 ) -> None:

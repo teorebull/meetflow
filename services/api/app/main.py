@@ -1,25 +1,43 @@
 """FastAPI entry point for the MeetFlow local application."""
 
+import hashlib
 import json
 import os
 from datetime import date, datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import delete as sqlalchemy_delete
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .activity_graph import build_activity_graph
 from .api_schemas import (
+    ActivityGraphResponse,
+    CommitmentLifecycleResponse,
     CommitmentTimelineResponse,
     EvidenceLinkResponse,
     EvidenceSegmentResponse,
     ExtractionProposalListResponse,
     ExtractionProposalResponse,
+    ExtractionRunRequest,
+    ExtractionRunResponse,
     HealthResponse,
+    LiveTranscriptionSessionResponse,
+    LiveTranscriptionStartRequest,
     MeetingImportRequest,
     MeetingImportResponse,
     MeetingListResponse,
@@ -57,19 +75,45 @@ from .api_schemas import (
 )
 from .audio import (
     AudioValidationError,
+    FasterWhisperLiveTranscriptionProvider,
     FasterWhisperTranscriptionProvider,
+    FixtureLiveTranscriptionProvider,
     FixtureTranscriptionProvider,
+    PrecomputedTranscriptionProvider,
     TranscriptionError,
     recording_duration_ms,
     save_recording,
     transcribe_recording,
 )
+from .commitment_lifecycle import get_commitment_lifecycle
 from .db import Database, configured_database_url
 from .demo_seed import seed_fixture_extraction, seed_project_alpha
 from .evidence import citations_are_accessible, resolve_segment
-from .extraction import ExtractionCandidate, ExtractionValidationError
-from .extraction_persistence import review_proposal
+from .extraction import (
+    ExtractionCandidate,
+    ExtractionValidationError,
+    FixtureExtractionProvider,
+)
+from .extraction_persistence import (
+    build_workspace_evidence_bundle,
+    create_extraction_run,
+    review_proposal,
+)
+from .gemini import (
+    GeminiClient,
+    GeminiError,
+    configured_gemini_api_key,
+    configured_gemini_model,
+    configured_gemini_transcription_model,
+    remote_inference_allowed,
+)
+from .gemini_extraction import GeminiExtractionProvider
 from .ingestion import ParseError, parse_transcript
+from .live_transcription import (
+    LiveTranscriptionSession,
+    finalize_live_transcription,
+    session_payload,
+)
 from .matching import analyze_proposal
 from .models import (
     CommitmentEventModel,
@@ -95,9 +139,14 @@ from .ollama import (
 )
 from .persistence import import_transcript
 from .project_actions import ACTION_STATUSES, transition_action, update_action
-from .questions import answer_question, answer_question_with_ollama
+from .questions import (
+    answer_question,
+    answer_question_with_model,
+    answer_question_with_ollama,
+)
 from .schemas import DemoMeetingResponse, Meeting, Segment, Workspace
 from .search import rebuild_fts_index, search_segments
+from .workspace_export import build_workspace_export, render_workspace_markdown
 
 
 def get_session(request: Request):
@@ -295,6 +344,7 @@ def create_app(
     app.state.recording_dir = Path(
         recording_dir or os.getenv("MEETFLOW_RECORDINGS_DIR", "data/recordings")
     )
+    app.state.live_sessions: dict[str, LiveTranscriptionSession] = {}
     app.state.database.create_schema()
     if seed_demo is None:
         seed_demo = database_url is None
@@ -330,26 +380,50 @@ def create_app(
             ],
         )
 
+    @app.get("/api/v1/models/gemini", response_model=OllamaModelListResponse)
+    def list_gemini_models() -> OllamaModelListResponse:
+        try:
+            models = GeminiClient().list_models()
+        except GeminiError as error:
+            return OllamaModelListResponse(available=False, models=[], error=str(error))
+        return OllamaModelListResponse(
+            available=True,
+            models=[OllamaModelResponse(name=model.name) for model in models],
+        )
+
     @app.get("/api/v1/models/status", response_model=ModelStatusResponse)
     def model_status() -> ModelStatusResponse:
         provider = configured_model_provider()
+        gemini_ready = bool(configured_gemini_api_key()) and remote_inference_allowed()
+        gemini_error = None
+        if not configured_gemini_api_key():
+            gemini_error = "GOOGLE_API_KEY is not configured"
+        elif not remote_inference_allowed():
+            gemini_error = (
+                "Remote inference is disabled; set MEETFLOW_ALLOW_REMOTE_INFERENCE=true"
+            )
+        ollama_error: str | None = None
         try:
             models = OllamaClient().list_models()
         except OllamaError as error:
-            return ModelStatusResponse(
-                provider=provider,
-                ollama_url=configured_ollama_url(),
-                ollama_available=False,
-                selected_model=configured_ollama_model(),
-                error=str(error),
-            )
+            models = []
+            ollama_error = str(error)
         return ModelStatusResponse(
             provider=provider,
             ollama_url=configured_ollama_url(),
-            ollama_available=True,
+            ollama_available=not ollama_error,
             selected_model=(
-                configured_ollama_model() or (models[0].name if models else None)
+                configured_gemini_model()
+                if provider == "gemini"
+                else configured_ollama_model() or (models[0].name if models else None)
             ),
+            error=(
+                gemini_error
+                if provider == "gemini" and not gemini_ready
+                else ollama_error if provider == "ollama" else None
+            ),
+            gemini_available=gemini_ready,
+            gemini_model=configured_gemini_model(),
         )
 
     @app.get(
@@ -457,6 +531,179 @@ def create_app(
         return _recording_response(recording)
 
     @app.post(
+        "/api/v1/workspaces/{workspace_id}/live-transcriptions",
+        response_model=LiveTranscriptionSessionResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def start_live_transcription(
+        workspace_id: str,
+        payload: LiveTranscriptionStartRequest,
+        request: Request,
+        session: Session = Depends(get_session),
+    ) -> LiveTranscriptionSessionResponse:
+        if session.get(WorkspaceModel, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        if not payload.consent_confirmed:
+            raise HTTPException(
+                status_code=422, detail="Explicit microphone consent is required"
+            )
+        live_session = LiveTranscriptionSession(
+            id=f"live-{uuid4().hex[:20]}",
+            workspace_id=workspace_id,
+            title=payload.title,
+            started_at=payload.started_at,
+            timezone=payload.timezone,
+            provider=payload.provider,
+            model_size=payload.model_size,
+            consent_confirmed=True,
+            meeting_id=f"live-meeting-{uuid4().hex[:20]}",
+            temp_path=str(
+                app.state.recording_dir / ".live" / f"{uuid4().hex[:20]}.webm"
+            ),
+        )
+        request.app.state.live_sessions[live_session.id] = live_session
+        return LiveTranscriptionSessionResponse.model_validate(
+            session_payload(live_session)
+        )
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/live-transcriptions/{session_id}",
+        response_model=LiveTranscriptionSessionResponse,
+    )
+    def get_live_transcription(
+        workspace_id: str,
+        session_id: str,
+        request: Request,
+    ) -> LiveTranscriptionSessionResponse:
+        live_session = request.app.state.live_sessions.get(session_id)
+        if live_session is None or live_session.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Live session not found")
+        return LiveTranscriptionSessionResponse.model_validate(
+            session_payload(live_session)
+        )
+
+    @app.websocket(
+        "/api/v1/workspaces/{workspace_id}/live-transcriptions/{session_id}/stream"
+    )
+    async def stream_live_transcription(
+        websocket: WebSocket,
+        workspace_id: str,
+        session_id: str,
+    ) -> None:
+        live_session = websocket.app.state.live_sessions.get(session_id)
+        if live_session is None or live_session.workspace_id != workspace_id:
+            await websocket.close(code=1008, reason="Live session not found")
+            return
+        await websocket.accept()
+        providers = {
+            "fixture": FixtureLiveTranscriptionProvider(),
+            "faster-whisper": FasterWhisperLiveTranscriptionProvider(),
+        }
+        provider = providers.get(
+            live_session.provider, FixtureLiveTranscriptionProvider()
+        )
+        expecting_final_audio = False
+        try:
+            while True:
+                message = await websocket.receive()
+                if message.get("type") == "websocket.disconnect":
+                    live_session.status = "interrupted"
+                    return
+                if message.get("text") is not None:
+                    command = json.loads(message["text"])
+                    if command.get("type") == "configure":
+                        live_session.media_type = str(
+                            command.get("media_type") or live_session.media_type
+                        )
+                    elif command.get("type") == "final_audio":
+                        live_session.media_type = str(
+                            command.get("media_type") or live_session.media_type
+                        )
+                        expecting_final_audio = True
+                        continue
+                    elif command.get("type") == "pause":
+                        live_session.status = "paused"
+                    elif command.get("type") == "resume":
+                        live_session.status = "recording"
+                    elif command.get("type") == "stop":
+                        live_session.status = "stopped"
+                        with (
+                            websocket.app.state.database.session_factory()
+                            as db_session
+                        ):
+                            finalize_live_transcription(
+                                db_session,
+                                live_session=live_session,
+                                recording_dir=websocket.app.state.recording_dir,
+                            )
+                            db_session.commit()
+                        await websocket.send_json(session_payload(live_session))
+                        await websocket.close(code=1000)
+                        return
+                    await websocket.send_json(session_payload(live_session))
+                    continue
+                chunk = message.get("bytes")
+                if not chunk:
+                    continue
+                if expecting_final_audio:
+                    live_session.final_audio_data = chunk
+                    expecting_final_audio = False
+                    continue
+                if live_session.status != "recording":
+                    continue
+                live_session.chunks.append(chunk)
+                if live_session.temp_path:
+                    temporary_path = Path(live_session.temp_path)
+                    temporary_path.parent.mkdir(parents=True, exist_ok=True)
+                    with temporary_path.open("ab") as temporary_file:
+                        temporary_file.write(chunk)
+                segments = provider.transcribe_chunk(
+                    chunk,
+                    media_type=live_session.media_type,
+                    offset_ms=live_session.offset_ms,
+                    model_size=live_session.model_size,
+                )
+                live_session.provisional_segments.extend(segments)
+                if segments:
+                    live_session.offset_ms = max(
+                        live_session.offset_ms,
+                        max(segment.end_ms for segment in segments),
+                    )
+                await websocket.send_json(session_payload(live_session))
+        except WebSocketDisconnect:
+            live_session.status = "interrupted"
+        except Exception as error:
+            live_session.status = "error"
+            await websocket.send_json({"status": "error", "detail": str(error)})
+            await websocket.close(code=1011)
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/live-transcriptions/{session_id}/finalize",
+        response_model=LiveTranscriptionSessionResponse,
+    )
+    def finalize_live_transcription_session(
+        workspace_id: str,
+        session_id: str,
+        request: Request,
+    ) -> LiveTranscriptionSessionResponse:
+        live_session = request.app.state.live_sessions.get(session_id)
+        if live_session is None or live_session.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Live session not found")
+        try:
+            with request.app.state.database.session_factory() as db_session:
+                finalize_live_transcription(
+                    db_session,
+                    live_session=live_session,
+                    recording_dir=request.app.state.recording_dir,
+                )
+                db_session.commit()
+        except (AudioValidationError, TranscriptionError, ValueError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return LiveTranscriptionSessionResponse.model_validate(
+            session_payload(live_session)
+        )
+
+    @app.post(
         "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}/transcribe",
         response_model=TranscriptionResponse,
     )
@@ -475,6 +722,14 @@ def create_app(
             else FasterWhisperTranscriptionProvider()
         )
         try:
+            if payload.provider == "gemini":
+                gemini = GeminiClient()
+                segments = gemini.transcribe_audio(
+                    Path(recording.storage_path),
+                    media_type=recording.media_type,
+                    model=payload.model or configured_gemini_transcription_model(),
+                )
+                provider = PrecomputedTranscriptionProvider(segments)
             transcript = transcribe_recording(
                 session,
                 recording=recording,
@@ -482,7 +737,7 @@ def create_app(
                 model_size=payload.model_size,
             )
             session.commit()
-        except TranscriptionError as error:
+        except (TranscriptionError, GeminiError) as error:
             session.rollback()
             raise HTTPException(status_code=422, detail=str(error)) from error
         return TranscriptionResponse(
@@ -725,6 +980,52 @@ def create_app(
         )
 
     @app.get(
+        "/api/v1/workspaces/{workspace_id}/activity-graph",
+        response_model=ActivityGraphResponse,
+    )
+    def get_activity_graph(
+        workspace_id: str,
+        session: Session = Depends(get_session),
+    ) -> ActivityGraphResponse:
+        if session.get(WorkspaceModel, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        return build_activity_graph(session, workspace_id)
+
+    @app.get("/api/v1/workspaces/{workspace_id}/export")
+    def export_workspace(
+        workspace_id: str,
+        format: str = Query(default="json"),
+        session: Session = Depends(get_session),
+    ) -> Response:
+        if format not in {"json", "markdown"}:
+            raise HTTPException(
+                status_code=422, detail="Format must be json or markdown"
+            )
+        workspace = session.get(WorkspaceModel, workspace_id)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        payload = build_workspace_export(session, workspace)
+        if format == "markdown":
+            return Response(
+                content=render_workspace_markdown(payload),
+                media_type="text/markdown",
+                headers={
+                    "Content-Disposition": (
+                        f'attachment; filename="meetflow-{workspace_id}.md"'
+                    )
+                },
+            )
+        return Response(
+            content=json.dumps(payload, indent=2, ensure_ascii=False),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="meetflow-{workspace_id}.json"'
+                )
+            },
+        )
+
+    @app.get(
         "/api/v1/workspaces/{workspace_id}/evidence/{segment_id}",
         response_model=EvidenceSegmentResponse,
     )
@@ -752,6 +1053,24 @@ def create_app(
             raise HTTPException(status_code=404, detail="Commitment not found")
 
         return _commitment_timeline_response(commitment)
+
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/commitments/{commitment_id}/lifecycle",
+        response_model=CommitmentLifecycleResponse,
+    )
+    def get_commitment_lifecycle_status(
+        workspace_id: str,
+        commitment_id: str,
+        as_of: date | None = Query(default=None),
+        session: Session = Depends(get_session),
+    ) -> CommitmentLifecycleResponse:
+        commitment = session.get(CommitmentModel, commitment_id)
+        if commitment is None or commitment.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Commitment not found")
+        lifecycle = get_commitment_lifecycle(
+            session, commitment, as_of=as_of or date.today()
+        )
+        return CommitmentLifecycleResponse.model_validate(lifecycle)
 
     @app.get(
         "/api/v1/workspaces/{workspace_id}/people/{person_id}/timeline",
@@ -832,12 +1151,22 @@ def create_app(
                     client=ollama,
                     model=payload.model or ollama.default_model(),
                 )
+            elif provider == "gemini":
+                gemini = GeminiClient()
+                answer = answer_question_with_model(
+                    session,
+                    workspace_id=workspace_id,
+                    question=payload.question,
+                    client=gemini,
+                    model=payload.model or configured_gemini_model(),
+                    provider_name="Gemini",
+                )
             else:
                 raise HTTPException(
                     status_code=500,
                     detail=f"Unsupported model provider: {provider}",
                 )
-        except OllamaError as error:
+        except (OllamaError, GeminiError) as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
         if answer.answer_status == "supported" and not all(
             citations_are_accessible(
@@ -877,6 +1206,65 @@ def create_app(
         ).all()
         return ExtractionProposalListResponse(
             proposals=[_proposal_response(session, proposal) for proposal in proposals]
+        )
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/extraction-runs",
+        response_model=ExtractionRunResponse,
+    )
+    def run_extraction(
+        workspace_id: str,
+        payload: ExtractionRunRequest,
+        session: Session = Depends(get_session),
+    ) -> ExtractionRunResponse:
+        if session.get(WorkspaceModel, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        model = payload.model
+        try:
+            if payload.provider == "gemini":
+                model = model or configured_gemini_model()
+                provider = GeminiExtractionProvider(GeminiClient(), model=model)
+            else:
+                provider = FixtureExtractionProvider()
+                model = None
+            bundle = build_workspace_evidence_bundle(session, workspace_id)
+            run_id = payload.run_id or (
+                "extraction-"
+                + hashlib.sha256(
+                    f"{workspace_id}:{payload.provider}:{model}:"
+                    f"{payload.prompt_version}:{','.join(bundle.segment_ids)}".encode(
+                        "utf-8"
+                    )
+                ).hexdigest()[:20]
+            )
+            run = create_extraction_run(
+                session,
+                workspace_id=workspace_id,
+                provider=provider,
+                run_id=run_id,
+                provider_name=payload.provider,
+                model=model,
+                prompt_version=payload.prompt_version,
+            )
+            session.commit()
+        except (GeminiError, ExtractionValidationError, ValueError) as error:
+            session.rollback()
+            status_code = 503 if isinstance(error, GeminiError) else 422
+            raise HTTPException(status_code=status_code, detail=str(error)) from error
+        proposals = session.scalars(
+            select(ExtractionProposalModel)
+            .where(ExtractionProposalModel.run_id == run.id)
+            .order_by(ExtractionProposalModel.created_at, ExtractionProposalModel.id)
+        ).all()
+        return ExtractionRunResponse(
+            id=run.id,
+            workspace_id=run.workspace_id,
+            provider=run.provider,
+            model=run.model,
+            prompt_version=run.prompt_version,
+            status=run.status,
+            proposal_count=len(proposals),
+            proposals=[_proposal_response(session, proposal) for proposal in proposals],
         )
 
     @app.post(

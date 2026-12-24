@@ -60,6 +60,8 @@ class ModelStatusResponse(BaseModel):
     ollama_available: bool
     selected_model: str | None
     error: str | None = None
+    gemini_available: bool = False
+    gemini_model: str | None = None
 
 
 class OverviewActivityResponse(BaseModel):
@@ -106,8 +108,35 @@ class RecordingResponse(BaseModel):
 
 
 class TranscriptionRequest(BaseModel):
-    provider: Literal["fixture", "faster-whisper"] = "fixture"
+    provider: Literal["fixture", "faster-whisper", "gemini"] = "fixture"
     model_size: str = Field(default="tiny", min_length=1, max_length=50)
+    model: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class LiveTranscriptionStartRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    started_at: datetime
+    timezone: str = Field(min_length=1, max_length=100)
+    consent_confirmed: bool = False
+    provider: Literal["gemini", "fixture", "faster-whisper"] = "gemini"
+    model_size: str = Field(default="tiny", min_length=1, max_length=50)
+
+
+class LiveTranscriptionSessionResponse(BaseModel):
+    id: str
+    workspace_id: str
+    title: str
+    started_at: datetime
+    timezone: str
+    provider: str
+    model_size: str
+    consent_confirmed: bool
+    audio_source: Literal["microphone"]
+    status: str
+    recording_id: str | None = None
+    transcript_id: str | None = None
+    provisional_segments: list[Segment] = Field(default_factory=list)
+    finalized_segments: list[Segment] = Field(default_factory=list)
 
 
 class TranscriptionResponse(BaseModel):
@@ -199,6 +228,60 @@ class CommitmentTimelineResponse(BaseModel):
     events: list[TimelineEventResponse]
 
 
+class ActivityGraphMeetingResponse(BaseModel):
+    id: str
+    title: str
+    started_at: datetime
+    timezone: str
+
+
+class ActivityGraphPersonResponse(BaseModel):
+    id: str
+    name: str
+    color: str
+
+
+class ActivityGraphItemResponse(BaseModel):
+    id: str
+    statement_type: str
+    title: str
+    detail: str
+    topic_label: str | None
+    commitment_id: str | None
+    review_state: str
+    reason_status: str
+    reason_text: str | None
+    evidence: list[EvidenceLinkResponse]
+
+
+class ActivityGraphCellResponse(BaseModel):
+    meeting_id: str
+    person_id: str
+    count: int
+    items: list[ActivityGraphItemResponse]
+
+
+class ActivityGraphResponse(BaseModel):
+    meetings: list[ActivityGraphMeetingResponse]
+    people: list[ActivityGraphPersonResponse]
+    cells: list[ActivityGraphCellResponse]
+
+
+class CommitmentLifecycleResponse(BaseModel):
+    commitment_id: str
+    lifecycle_state: Literal[
+        "open", "in_progress", "completed", "cancelled", "reopened", "overdue", "stale"
+    ]
+    projected_status: str
+    owner_person_id: str | None
+    due_date: str | None
+    as_of: date
+    overdue: bool
+    stale: bool
+    event_count: int
+    last_event_at: datetime | None
+
+
 class PersonTimelineResponse(BaseModel):
     person_id: str
     person_name: str
@@ -213,7 +296,7 @@ class TopicTimelineResponse(BaseModel):
 
 class QuestionRequest(BaseModel):
     question: str = Field(min_length=1)
-    provider: Literal["fixture", "ollama"] | None = None
+    provider: Literal["fixture", "ollama", "gemini"] | None = None
     model: str | None = Field(default=None, min_length=1, max_length=255)
 
 
@@ -265,6 +348,26 @@ class ExtractionProposalResponse(BaseModel):
 
 
 class ExtractionProposalListResponse(BaseModel):
+    proposals: list[ExtractionProposalResponse]
+
+
+class ExtractionRunRequest(BaseModel):
+    provider: Literal["fixture", "gemini"] = "fixture"
+    model: str | None = Field(default=None, min_length=1, max_length=255)
+    run_id: str | None = Field(default=None, min_length=1, max_length=255)
+    prompt_version: str = Field(
+        default="gemini-extraction-v1", min_length=1, max_length=100
+    )
+
+
+class ExtractionRunResponse(BaseModel):
+    id: str
+    workspace_id: str
+    provider: str
+    model: str | None
+    prompt_version: str
+    status: str
+    proposal_count: int
     proposals: list[ExtractionProposalResponse]
 
 

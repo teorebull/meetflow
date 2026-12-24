@@ -61,6 +61,67 @@ export type CommitmentTimeline = {
   events: TimelineEvent[];
 };
 
+export type ActivityGraphEvidence = TimelineEvidence;
+
+export type ActivityGraphItem = {
+  id: string;
+  statement_type: string;
+  title: string;
+  detail: string;
+  topic_label: string | null;
+  commitment_id: string | null;
+  review_state: string;
+  reason_status: string;
+  reason_text: string | null;
+  evidence: ActivityGraphEvidence[];
+};
+
+export type ActivityGraphMeeting = {
+  id: string;
+  title: string;
+  started_at: string;
+  timezone: string;
+};
+
+export type ActivityGraphPerson = {
+  id: string;
+  name: string;
+  color: string;
+};
+
+export type ActivityGraphCell = {
+  meeting_id: string;
+  person_id: string;
+  count: number;
+  items: ActivityGraphItem[];
+};
+
+export type ActivityGraphResponse = {
+  meetings: ActivityGraphMeeting[];
+  people: ActivityGraphPerson[];
+  cells: ActivityGraphCell[];
+};
+
+export type CommitmentLifecycle = {
+  commitment_id: string;
+  lifecycle_state:
+    | "open"
+    | "in_progress"
+    | "completed"
+    | "cancelled"
+    | "reopened"
+    | "overdue"
+    | "stale";
+  projected_status: string;
+  owner_person_id: string | null;
+  due_date: string | null;
+  as_of: string;
+  overdue: boolean;
+  stale: boolean;
+  event_count: number;
+  last_event_at: string | null;
+};
+
 export type PersonTimeline = {
   person_id: string;
   person_name: string;
@@ -86,6 +147,17 @@ export type QuestionResponse = {
   query_trace_id: string;
 };
 
+export type ExtractionRunResponse = {
+  id: string;
+  workspace_id: string;
+  provider: string;
+  model: string | null;
+  prompt_version: string;
+  status: string;
+  proposal_count: number;
+  proposals: ExtractionProposal[];
+};
+
 export type OllamaModel = {
   name: string;
   size: number | null;
@@ -99,11 +171,13 @@ export type OllamaModelListResponse = {
 };
 
 export type ModelStatusResponse = {
-  provider: "fixture" | "ollama" | string;
+  provider: "fixture" | "ollama" | "gemini" | string;
   ollama_url: string;
   ollama_available: boolean;
   selected_model: string | null;
   error: string | null;
+  gemini_available: boolean;
+  gemini_model: string | null;
 };
 
 export type MeetingSummary = {
@@ -159,6 +233,23 @@ export type Recording = {
   consent_confirmed: boolean;
   status: string;
   retention_until: string | null;
+};
+
+export type LiveTranscriptionSession = {
+  id: string;
+  workspace_id: string;
+  title: string;
+  started_at: string;
+  timezone: string;
+  provider: string;
+  model_size: string;
+  consent_confirmed: boolean;
+  audio_source: "microphone";
+  status: string;
+  recording_id: string | null;
+  transcript_id: string | null;
+  provisional_segments: Segment[];
+  finalized_segments: Segment[];
 };
 
 export type RecordingListResponse = {

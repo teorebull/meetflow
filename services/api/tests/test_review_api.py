@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.models import (
     CommitmentEventModel,
+    CommitmentModel,
     ExtractionProposalModel,
     ExtractionRunModel,
     ProjectActionEventModel,
@@ -267,4 +268,178 @@ def test_action_workspace_isolation_and_invalid_transitions_are_rejected(
     assert wrong_workspace.status_code == 404
     assert invalid_status.status_code == 422
     assert empty_edit.status_code == 409
+    client.close()
+
+
+def test_accepting_edited_proposal_appends_commitment_event_and_updates_lifecycle(
+    tmp_path: Path,
+) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'commitment-events.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposal = next(
+        item
+        for item in client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+            "proposals"
+        ]
+        if item["source_segment_ids"] == ["alpha-m4-s002"]
+    )
+    edited = {
+        key: proposal[key]
+        for key in (
+            "kind",
+            "actor_alias",
+            "topic_label",
+            "action",
+            "due_date",
+            "due_date_is_explicit",
+            "source_segment_ids",
+            "reason_status",
+            "reason_text",
+            "proposed_update_of",
+            "model_confidence",
+            "review_state",
+        )
+    }
+    edited["action"] = "Completed API pagination"
+    edited_response = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "edit", "actor": "local-user", "candidate": edited},
+    )
+    accepted = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+    repeated = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+
+    assert edited_response.status_code == 200
+    assert accepted.status_code == 200
+    assert repeated.status_code == 200
+    timeline = client.get("/api/v1/commitments/c-api-pagination/timeline").json()
+    assert len(timeline["events"]) == 7
+    assert timeline["events"][-1]["event_type"] == "status_changed"
+    lifecycle = client.get(
+        "/api/v1/workspaces/project-alpha/commitments/"
+        "c-api-pagination/lifecycle?as_of=2026-12-24"
+    ).json()
+    assert lifecycle["lifecycle_state"] == "completed"
+    assert lifecycle["projected_status"] == "completed"
+    with app.state.database.session_factory() as session:
+        assert session.query(CommitmentEventModel).count() == 7
+        event = session.query(CommitmentEventModel).filter_by(sequence=7).one()
+        assert event.review_state == "accepted"
+        assert len(event.evidence_links) == 1
+        assert event.evidence_links[0].segment_id == "alpha-m4-s002"
+    client.close()
+
+
+def test_accepting_historical_change_rejects_stale_timeline_update(
+    tmp_path: Path,
+) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'stale-events.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposal = next(
+        item
+        for item in client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+            "proposals"
+        ]
+        if item["source_segment_ids"] == ["alpha-m1-s002"]
+    )
+    edited = {
+        key: proposal[key]
+        for key in (
+            "kind",
+            "actor_alias",
+            "topic_label",
+            "action",
+            "due_date",
+            "due_date_is_explicit",
+            "source_segment_ids",
+            "reason_status",
+            "reason_text",
+            "proposed_update_of",
+            "model_confidence",
+            "review_state",
+        )
+    }
+    edited["action"] = "Completed API pagination"
+    edited_response = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "edit", "actor": "local-user", "candidate": edited},
+    )
+    accepted = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+
+    assert edited_response.status_code == 200
+    assert accepted.status_code == 409
+    with app.state.database.session_factory() as session:
+        assert session.query(CommitmentEventModel).count() == 6
+        row = session.get(ExtractionProposalModel, proposal["id"])
+        assert row is not None
+        assert row.review_state == "needs_review"
+    client.close()
+
+
+def test_accepting_commitment_with_exact_new_topic_creates_timeline_history(
+    tmp_path: Path,
+) -> None:
+    app = create_app(f"sqlite:///{tmp_path / 'new-commitment.db'}", seed_demo=True)
+    client = TestClient(app)
+    proposal = next(
+        item
+        for item in client.get("/api/v1/workspaces/project-alpha/proposals").json()[
+            "proposals"
+        ]
+        if item["source_segment_ids"] == ["alpha-m4-s002"]
+    )
+    edited = {
+        key: proposal[key]
+        for key in (
+            "kind",
+            "actor_alias",
+            "topic_label",
+            "action",
+            "due_date",
+            "due_date_is_explicit",
+            "source_segment_ids",
+            "reason_status",
+            "reason_text",
+            "proposed_update_of",
+            "model_confidence",
+            "review_state",
+        )
+    }
+    edited.update(
+        {
+            "kind": "commitment",
+            "topic_label": "Authentication readiness",
+            "action": "Document authentication readiness",
+            "due_date": "2026-12-11",
+            "due_date_is_explicit": True,
+            "proposed_update_of": None,
+        }
+    )
+    edited_response = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "edit", "actor": "local-user", "candidate": edited},
+    )
+    accepted = client.post(
+        f"/api/v1/workspaces/project-alpha/proposals/{proposal['id']}/review",
+        json={"action": "accept", "actor": "local-user"},
+    )
+
+    assert edited_response.status_code == 200
+    assert accepted.status_code == 200
+    with app.state.database.session_factory() as session:
+        commitment = session.query(CommitmentModel).filter_by(
+            action="Document authentication readiness"
+        ).one()
+        assert commitment.current_due_date == "2026-12-11"
+        assert len(commitment.events) == 1
+        assert commitment.events[0].event_type == "created"
+        assert commitment.events[0].evidence_links[0].segment_id == "alpha-m4-s002"
     client.close()

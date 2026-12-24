@@ -140,6 +140,30 @@ Returned citations are validated against those segments. If Ollama is selected
 but unavailable, the API returns an explicit error; it never silently falls
 back to fixture mode.
 
+### Optional Gemini chat
+
+Gemini is an explicit remote provider and remains disabled unless remote
+inference is enabled. Keep the key in the ignored root `.env` file; never put it
+in frontend code or commit it:
+
+```bash
+GOOGLE_API_KEY=your-google-ai-studio-key
+MEETFLOW_MODEL_PROVIDER=gemini
+MEETFLOW_GEMINI_MODEL=gemini-3.5-flash-lite
+MEETFLOW_GEMINI_TRANSCRIPTION_MODEL=gemini-transcribe-1
+MEETFLOW_ALLOW_REMOTE_INFERENCE=true
+```
+
+The API key is used only by the backend. Gemini receives the same bounded,
+workspace-scoped evidence bundle as Ollama, and generated citations are
+validated before the answer is returned. Fixture mode remains the default and
+no provider fallback occurs when Gemini is unavailable.
+
+The recording panel also offers `Gemini cloud` for speech-to-text. It sends the
+authorized audio file to the configured Gemini transcription model and stores
+timestamped transcript segments locally. Existing transcripts are idempotent;
+delete an earlier Fixture transcript before testing a different provider.
+
 ### Release verification
 
 Run the complete local release checks from the repository root:
