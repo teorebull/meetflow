@@ -71,7 +71,9 @@ from .api_schemas import (
     TranscriptionRequest,
     TranscriptionResponse,
     TranscriptResponse,
+    TranscriptSpeakerCorrectionRequest,
     WorkspaceOverviewResponse,
+    WorkspacePersonResponse,
 )
 from .audio import (
     AudioValidationError,
@@ -107,8 +109,14 @@ from .gemini import (
     configured_gemini_transcription_model,
     remote_inference_allowed,
 )
-from .gemini_extraction import GeminiExtractionProvider
-from .ingestion import ParseError, parse_transcript
+from .gemini_extraction import EXTRACTION_PROMPT_VERSION, GeminiExtractionProvider
+from .ingestion import (
+    ParseError,
+    TeamsVttParseError,
+    normalized_to_parsed_transcript,
+    parse_teams_vtt,
+    parse_transcript,
+)
 from .live_transcription import (
     LiveTranscriptionSession,
     finalize_live_transcription,
@@ -119,6 +127,7 @@ from .models import (
     CommitmentEventModel,
     CommitmentModel,
     ExtractionProposalModel,
+    ExtractionRunModel,
     MeetingModel,
     PersonModel,
     ProjectActionEventModel,
@@ -153,6 +162,46 @@ def get_session(request: Request):
     """Provide the application database session to a route."""
 
     yield from request.app.state.database.session()
+
+
+def _run_automatic_extraction(
+    session: Session,
+    *,
+    workspace_id: str,
+    meeting_id: str,
+    transcription_provider: str,
+) -> ExtractionRunModel:
+    """Extract only the newly transcribed meeting into reviewable proposals."""
+
+    if transcription_provider == "gemini":
+        model = configured_gemini_model()
+        provider = GeminiExtractionProvider(GeminiClient(), model=model)
+    else:
+        model = None
+        provider = FixtureExtractionProvider()
+    bundle = build_workspace_evidence_bundle(
+        session, workspace_id, meeting_id=meeting_id
+    )
+    evidence_fingerprint = "|".join(
+        f"{segment.id}:{segment.speaker}:{segment.raw_text}"
+        for segment in bundle.segments
+    )
+    run_id = "automatic-extraction-" + hashlib.sha256(
+        f"{workspace_id}:{meeting_id}:{transcription_provider}:{model}:"
+        f"{EXTRACTION_PROMPT_VERSION}:{evidence_fingerprint}".encode("utf-8")
+    ).hexdigest()[:20]
+    run = create_extraction_run(
+        session,
+        workspace_id=workspace_id,
+        provider=provider,
+        run_id=run_id,
+        provider_name=transcription_provider,
+        model=model,
+        prompt_version=EXTRACTION_PROMPT_VERSION,
+        meeting_id=meeting_id,
+    )
+    session.commit()
+    return run
 
 
 def _workspace_overview(
@@ -455,7 +504,12 @@ def create_app(
         session: Session = Depends(get_session),
     ) -> MeetingImportResponse:
         try:
-            parsed = parse_transcript(payload.transcript_text, payload.meeting_id)
+            if payload.source_format == "teams_vtt":
+                parsed = normalized_to_parsed_transcript(
+                    parse_teams_vtt(payload.transcript_text, payload.meeting_id)
+                )
+            else:
+                parsed = parse_transcript(payload.transcript_text, payload.meeting_id)
             meeting, import_status = import_transcript(
                 session,
                 workspace_id=workspace_id,
@@ -465,9 +519,28 @@ def create_app(
                 started_at=payload.started_at,
                 timezone=payload.timezone,
                 transcript=parsed,
+                source_type=(
+                    "microsoft_teams_vtt"
+                    if payload.source_format == "teams_vtt"
+                    else "text"
+                ),
             )
             session.commit()
-        except ParseError as error:
+            if payload.source_format == "teams_vtt":
+                try:
+                    _run_automatic_extraction(
+                        session,
+                        workspace_id=workspace_id,
+                        meeting_id=payload.meeting_id,
+                        transcription_provider=(
+                            "gemini"
+                            if configured_model_provider() == "gemini"
+                            else "fixture"
+                        ),
+                    )
+                except Exception:
+                    session.rollback()
+        except (ParseError, TeamsVttParseError) as error:
             session.rollback()
             raise HTTPException(status_code=422, detail=str(error)) from error
         except ValueError as error:
@@ -637,6 +710,18 @@ def create_app(
                                 recording_dir=websocket.app.state.recording_dir,
                             )
                             db_session.commit()
+                            try:
+                                extraction_run = _run_automatic_extraction(
+                                    db_session,
+                                    workspace_id=live_session.workspace_id,
+                                    meeting_id=live_session.meeting_id,
+                                    transcription_provider=live_session.provider,
+                                )
+                                live_session.extraction_run_id = extraction_run.id
+                                live_session.extraction_status = "completed"
+                            except Exception:
+                                db_session.rollback()
+                                live_session.extraction_status = "failed"
                         await websocket.send_json(session_payload(live_session))
                         await websocket.close(code=1000)
                         return
@@ -740,10 +825,26 @@ def create_app(
         except (TranscriptionError, GeminiError) as error:
             session.rollback()
             raise HTTPException(status_code=422, detail=str(error)) from error
+        extraction_run_id: str | None = None
+        extraction_status = "skipped"
+        try:
+            extraction_run = _run_automatic_extraction(
+                session,
+                workspace_id=workspace_id,
+                meeting_id=recording.meeting_id,
+                transcription_provider=payload.provider,
+            )
+            extraction_run_id = extraction_run.id
+            extraction_status = "completed"
+        except Exception:
+            session.rollback()
+            extraction_status = "failed"
         return TranscriptionResponse(
             recording=_recording_response(recording),
             transcript_id=transcript.id,
             segments=_transcript_segments(session, recording.id, transcript),
+            extraction_run_id=extraction_run_id,
+            extraction_status=extraction_status,
         )
 
     @app.get(
@@ -864,6 +965,24 @@ def create_app(
             segments=_transcript_segments(session, recording.id, transcript),
         )
 
+    @app.get(
+        "/api/v1/workspaces/{workspace_id}/people",
+        response_model=list[WorkspacePersonResponse],
+    )
+    def list_workspace_people(
+        workspace_id: str,
+        session: Session = Depends(get_session),
+    ) -> list[WorkspacePersonResponse]:
+        people = session.scalars(
+            select(PersonModel)
+            .where(PersonModel.workspace_id == workspace_id)
+            .order_by(PersonModel.display_name)
+        ).all()
+        return [
+            WorkspacePersonResponse(id=person.id, display_name=person.display_name)
+            for person in people
+        ]
+
     @app.post(
         "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}/transcript/corrections",
         response_model=TranscriptResponse,
@@ -906,6 +1025,97 @@ def create_app(
             recording=_recording_response(recording),
             transcript_id=transcript.id,
             segments=_transcript_segments(session, recording.id, transcript),
+        )
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}"
+        "/transcript/speaker-corrections",
+        response_model=TranscriptResponse,
+    )
+    def correct_transcript_speaker(
+        workspace_id: str,
+        recording_id: str,
+        payload: TranscriptSpeakerCorrectionRequest,
+        session: Session = Depends(get_session),
+    ) -> TranscriptResponse:
+        recording = session.get(RecordingModel, recording_id)
+        person = session.get(PersonModel, payload.speaker_person_id)
+        transcript = _recording_transcript(session, recording) if recording else None
+        segment = session.get(SegmentModel, payload.segment_id)
+        if (
+            recording is None
+            or recording.workspace_id != workspace_id
+            or person is None
+            or person.workspace_id != workspace_id
+            or transcript is None
+            or segment is None
+            or segment.transcript_id != transcript.id
+        ):
+            raise HTTPException(
+                status_code=404, detail="Transcript speaker target not found"
+            )
+        existing_count = session.scalar(
+            select(func.count(TranscriptCorrectionModel.id)).where(
+                TranscriptCorrectionModel.recording_id == recording_id
+            )
+        )
+        session.add(
+            TranscriptCorrectionModel(
+                id=f"correction-{recording_id}-{int(existing_count or 0) + 1}",
+                recording_id=recording_id,
+                segment_id=segment.id,
+                original_text=segment.raw_text,
+                corrected_text=segment.raw_text,
+                corrected_speaker_person_id=person.id,
+                editor=payload.editor,
+                created_at=datetime.now().astimezone(),
+            )
+        )
+        session.commit()
+        return TranscriptResponse(
+            recording=_recording_response(recording),
+            transcript_id=transcript.id,
+            segments=_transcript_segments(session, recording.id, transcript),
+        )
+
+    @app.post(
+        "/api/v1/workspaces/{workspace_id}/recordings/{recording_id}"
+        "/transcript/re-extract",
+        response_model=ExtractionRunResponse,
+    )
+    def reextract_recording_transcript(
+        workspace_id: str,
+        recording_id: str,
+        payload: ExtractionRunRequest,
+        session: Session = Depends(get_session),
+    ) -> ExtractionRunResponse:
+        recording = session.get(RecordingModel, recording_id)
+        if recording is None or recording.workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        try:
+            run = _run_automatic_extraction(
+                session,
+                workspace_id=workspace_id,
+                meeting_id=recording.meeting_id,
+                transcription_provider=payload.provider,
+            )
+        except (GeminiError, ExtractionValidationError, ValueError) as error:
+            session.rollback()
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        proposals = session.scalars(
+            select(ExtractionProposalModel)
+            .where(ExtractionProposalModel.run_id == run.id)
+            .order_by(ExtractionProposalModel.created_at, ExtractionProposalModel.id)
+        ).all()
+        return ExtractionRunResponse(
+            id=run.id,
+            workspace_id=run.workspace_id,
+            provider=run.provider,
+            model=run.model,
+            prompt_version=run.prompt_version,
+            status=run.status,
+            proposal_count=len(proposals),
+            proposals=[_proposal_response(session, proposal) for proposal in proposals],
         )
 
     @app.get(
@@ -954,6 +1164,7 @@ def create_app(
                     raw_text=segment.raw_text,
                     line_number=segment.line_number,
                     timestamp_ms=segment.timestamp_ms,
+                    end_timestamp_ms=segment.end_timestamp_ms,
                 )
                 for segment in segments
             ],
@@ -1543,15 +1754,25 @@ def _transcript_segments(
         .order_by(TranscriptCorrectionModel.created_at, TranscriptCorrectionModel.id)
     ).all()
     latest_text: dict[str, str] = {}
+    latest_speaker: dict[str, str] = {}
     for correction in corrections:
         latest_text[correction.segment_id] = correction.corrected_text
+        if correction.corrected_speaker_person_id:
+            latest_speaker[correction.segment_id] = (
+                correction.corrected_speaker_person.display_name
+                if correction.corrected_speaker_person
+                else "Unknown"
+            )
     return [
         Segment(
             id=segment.id,
             speaker=(
-                segment.speaker_person.display_name
-                if segment.speaker_person
-                else "Unknown"
+                latest_speaker.get(segment.id)
+                or (
+                    segment.speaker_person.display_name
+                    if segment.speaker_person
+                    else "Unknown"
+                )
             ),
             raw_text=latest_text.get(segment.id, segment.raw_text),
             line_number=segment.line_number,

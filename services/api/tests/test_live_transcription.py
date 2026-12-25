@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -109,7 +110,35 @@ def test_live_finalization_uses_configured_gemini_transcription(
             assert model == "gemini-3.5-flash-lite"
             return [TranscribedSegment(0, 1200, "Actual spoken words")]
 
+        def chat(self, *, model, messages):
+            del model
+            request = json.loads(messages[1]["content"])
+            segment_id = request["evidence"][0]["id"]
+            return json.dumps(
+                {
+                    "proposals": [
+                        {
+                            "kind": "commitment",
+                            "actor_alias": None,
+                            "topic_label": "meeting audio",
+                            "action": "Review the recording",
+                            "due_date": None,
+                            "due_date_is_explicit": False,
+                            "source_segment_ids": [
+                                segment_id
+                            ],
+                            "reason_status": "unknown",
+                            "reason_text": None,
+                            "proposed_update_of": None,
+                            "model_confidence": 0.5,
+                            "review_state": "proposed",
+                        }
+                    ]
+                }
+            )
+
     monkeypatch.setattr("app.gemini.GeminiClient", FakeGeminiClient)
+    monkeypatch.setattr("app.main.GeminiClient", FakeGeminiClient)
     monkeypatch.setenv("MEETFLOW_GEMINI_MODEL", "gemini-3.5-flash-lite")
     app = create_app(
         f"sqlite:///{tmp_path / 'gemini-live.db'}",
@@ -138,4 +167,14 @@ def test_live_finalization_uses_configured_gemini_transcription(
 
     assert finalized["status"] == "finalized"
     assert finalized["finalized_segments"][0]["raw_text"] == "Actual spoken words"
+    assert finalized["extraction_status"] == "completed"
+    assert finalized["extraction_run_id"]
+    proposals = client.get(
+        "/api/v1/workspaces/project-alpha/proposals"
+    )
+    assert proposals.status_code == 200
+    assert any(
+        proposal["action"] == "Review the recording"
+        for proposal in proposals.json()["proposals"]
+    )
     client.close()

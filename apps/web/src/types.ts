@@ -192,6 +192,11 @@ export type MeetingListResponse = {
   meetings: MeetingSummary[];
 };
 
+export type MeetingImportResponse = {
+  status: "created" | "duplicate";
+  meeting: MeetingSummary;
+};
+
 export type OverviewActivity = {
   id: string;
   activity_type: string;
@@ -235,6 +240,11 @@ export type Recording = {
   retention_until: string | null;
 };
 
+export type WorkspacePerson = {
+  id: string;
+  display_name: string;
+};
+
 export type LiveTranscriptionSession = {
   id: string;
   workspace_id: string;
@@ -248,6 +258,8 @@ export type LiveTranscriptionSession = {
   status: string;
   recording_id: string | null;
   transcript_id: string | null;
+  extraction_run_id: string | null;
+  extraction_status: string;
   provisional_segments: Segment[];
   finalized_segments: Segment[];
 };

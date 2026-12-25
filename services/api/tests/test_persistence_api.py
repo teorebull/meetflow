@@ -89,3 +89,31 @@ def test_malformed_import_returns_validation_error(tmp_path: Path) -> None:
     assert response.status_code == 422
     assert "expected" in response.json()["detail"]
     client.close()
+
+
+def test_teams_vtt_import_is_idempotent_and_preserves_source_metadata(
+    tmp_path: Path,
+) -> None:
+    client = TestClient(create_app(f"sqlite:///{tmp_path / 'meetflow.db'}"))
+    payload = {
+        "meeting_id": "teams-m1",
+        "title": "Teams planning",
+        "started_at": "2026-12-25T10:00:00Z",
+        "timezone": "UTC",
+        "source_format": "teams_vtt",
+        "transcript_text": (
+            "WEBVTT\n\n"
+            "00:00:01.000 --> 00:00:03.000\n"
+            "<v Anna>We will ship the API on Friday.</v>\n"
+        ),
+    }
+    first = client.post("/api/v1/workspaces/project-alpha/meetings", json=payload)
+    second = client.post("/api/v1/workspaces/project-alpha/meetings", json=payload)
+
+    assert first.status_code == 201
+    assert second.status_code == 201
+    assert second.json()["status"] == "duplicate"
+    segments = client.get("/api/v1/meetings/teams-m1/segments")
+    assert segments.json()["segments"][0]["speaker"] == "Anna"
+    assert segments.json()["segments"][0]["end_timestamp_ms"] == 3000
+    client.close()

@@ -38,6 +38,8 @@ class LiveTranscriptionSession:
     offset_ms: int = 0
     recording_id: str | None = None
     transcript_id: str | None = None
+    extraction_run_id: str | None = None
+    extraction_status: str = "pending"
     finalized_segments: list[TranscribedSegment] = field(default_factory=list)
 
 
@@ -55,6 +57,8 @@ def session_payload(session: LiveTranscriptionSession) -> dict[str, object]:
         "status": session.status,
         "recording_id": session.recording_id,
         "transcript_id": session.transcript_id,
+        "extraction_run_id": session.extraction_run_id,
+        "extraction_status": session.extraction_status,
         "provisional_segments": [
             {
                 "id": f"{session.id}-s{index:03d}",

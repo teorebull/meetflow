@@ -25,8 +25,10 @@ from .models import (
     ExtractionRunModel,
     MeetingModel,
     ProposalEvidenceLinkModel,
+    RecordingModel,
     ReviewActionModel,
     SegmentModel,
+    TranscriptCorrectionModel,
 )
 from .project_actions import create_action_from_proposal
 
@@ -46,24 +48,54 @@ def _proposal_id(run_id: str, candidate: ExtractionCandidate) -> str:
 
 
 def _parsed_segments(
-    session: Session, workspace_id: str
+    session: Session, workspace_id: str, meeting_id: str | None = None
 ) -> list[ParsedSegment]:
-    rows = session.execute(
+    query = (
         select(SegmentModel)
         .join(SegmentModel.transcript)
         .join(MeetingModel)
         .where(MeetingModel.workspace_id == workspace_id)
-        .order_by(MeetingModel.started_at, SegmentModel.line_number)
+    )
+    if meeting_id is not None:
+        query = query.where(MeetingModel.id == meeting_id)
+    rows = session.execute(
+        query.order_by(MeetingModel.started_at, SegmentModel.line_number)
     ).scalars()
+    correction_query = (
+        select(TranscriptCorrectionModel)
+        .join(RecordingModel)
+        .where(RecordingModel.workspace_id == workspace_id)
+    )
+    if meeting_id is not None:
+        correction_query = correction_query.where(
+            RecordingModel.meeting_id == meeting_id
+        )
+    corrections = session.scalars(
+        correction_query.order_by(
+            TranscriptCorrectionModel.created_at,
+            TranscriptCorrectionModel.id,
+        )
+    ).all()
+    corrected_text: dict[str, str] = {}
+    corrected_speaker: dict[str, str] = {}
+    for correction in corrections:
+        corrected_text[correction.segment_id] = correction.corrected_text
+        if correction.corrected_speaker_person:
+            corrected_speaker[correction.segment_id] = (
+                correction.corrected_speaker_person.display_name
+            )
     return [
         ParsedSegment(
             id=row.id,
             speaker=(
-                row.speaker_person.display_name
-                if row.speaker_person
-                else "Unknown"
+                corrected_speaker.get(row.id)
+                or (
+                    row.speaker_person.display_name
+                    if row.speaker_person
+                    else "Unknown"
+                )
             ),
-            raw_text=row.raw_text,
+            raw_text=corrected_text.get(row.id, row.raw_text),
             line_number=row.line_number,
             timestamp_ms=row.timestamp_ms,
         )
@@ -75,13 +107,14 @@ def build_workspace_evidence_bundle(
     session: Session,
     workspace_id: str,
     *,
+    meeting_id: str | None = None,
     max_segments: int = 40,
     max_characters: int = 12_000,
 ) -> ExtractionEvidenceBundle:
     """Build a bounded bundle using only evidence from one workspace."""
 
     return build_evidence_bundle(
-        _parsed_segments(session, workspace_id),
+        _parsed_segments(session, workspace_id, meeting_id),
         workspace_id=workspace_id,
         max_segments=max_segments,
         max_characters=max_characters,
@@ -97,6 +130,7 @@ def create_extraction_run(
     provider_name: str,
     model: str | None,
     prompt_version: str,
+    meeting_id: str | None = None,
 ) -> ExtractionRunModel:
     """Create one replay-safe run and its proposals for a workspace."""
 
@@ -106,7 +140,9 @@ def create_extraction_run(
             raise ValueError(f"Extraction run {run_id!r} belongs elsewhere")
         return existing
 
-    bundle = build_workspace_evidence_bundle(session, workspace_id)
+    bundle = build_workspace_evidence_bundle(
+        session, workspace_id, meeting_id=meeting_id
+    )
     segments = list(bundle.segments)
     candidates = _run_provider(
         provider,

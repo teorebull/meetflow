@@ -32,6 +32,7 @@ def import_transcript(
     started_at: datetime,
     timezone: str,
     transcript: ParsedTranscript,
+    source_type: str = "text",
 ) -> tuple[MeetingModel, str]:
     """Persist a parsed transcript or return a safe duplicate result."""
 
@@ -67,8 +68,8 @@ def import_transcript(
         meeting_id=meeting_id,
         source_hash=transcript.source_hash,
         version=1,
-        source_type="text",
-        raw_text=transcript.normalized_text,
+        source_type=source_type,
+        raw_text=transcript.source_text or transcript.normalized_text,
     )
     session.add(meeting)
     session.add(transcript_model)
@@ -97,6 +98,7 @@ def import_transcript(
                 raw_text=parsed_segment.raw_text,
                 line_number=parsed_segment.line_number,
                 timestamp_ms=parsed_segment.timestamp_ms,
+                end_timestamp_ms=parsed_segment.end_timestamp_ms,
             )
         )
 

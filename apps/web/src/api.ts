@@ -17,10 +17,12 @@ import type {
   TopicTimeline,
   WorkspaceOverview,
   MeetingListResponse,
+  MeetingImportResponse,
   QuestionResponse,
   ModelStatusResponse,
   OllamaModelListResponse,
   SegmentSearchResponse,
+  WorkspacePerson,
 } from "./types";
 
 export async function fetchDemoMeeting(): Promise<DemoMeetingResponse> {
@@ -39,6 +41,34 @@ export async function fetchWorkspaceMeetings(
     throw new Error(`Unable to load meetings (${response.status})`);
   }
   return (await response.json()) as MeetingListResponse;
+}
+
+export async function importTeamsVtt(
+  workspaceId: string,
+  metadata: {
+    meetingId: string;
+    title: string;
+    startedAt: string;
+    timezone: string;
+  },
+  transcriptText: string,
+): Promise<MeetingImportResponse> {
+  const response = await fetch(`/api/v1/workspaces/${workspaceId}/meetings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      meeting_id: metadata.meetingId,
+      title: metadata.title,
+      started_at: metadata.startedAt,
+      timezone: metadata.timezone,
+      source_format: "teams_vtt",
+      transcript_text: transcriptText,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`Unable to import Teams transcript (${response.status})`);
+  }
+  return (await response.json()) as MeetingImportResponse;
 }
 
 export async function fetchWorkspaceOverview(
@@ -192,6 +222,60 @@ export async function correctTranscriptSegment(
     throw new Error(`Unable to correct transcript (${response.status})`);
   }
   return (await response.json()) as TranscriptResponse;
+}
+
+export async function fetchWorkspacePeople(
+  workspaceId: string,
+): Promise<WorkspacePerson[]> {
+  const response = await fetch(`/api/v1/workspaces/${workspaceId}/people`);
+  if (!response.ok) {
+    throw new Error(`Unable to load workspace people (${response.status})`);
+  }
+  return (await response.json()) as WorkspacePerson[];
+}
+
+export async function assignTranscriptSpeaker(
+  workspaceId: string,
+  recordingId: string,
+  segmentId: string,
+  speakerPersonId: string,
+): Promise<TranscriptResponse> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/recordings/${recordingId}`
+      + "/transcript/speaker-corrections",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        segment_id: segmentId,
+        speaker_person_id: speakerPersonId,
+        editor: "local-user",
+      }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to assign transcript speaker (${response.status})`);
+  }
+  return (await response.json()) as TranscriptResponse;
+}
+
+export async function reextractRecordingTranscript(
+  workspaceId: string,
+  recordingId: string,
+  provider: "fixture" | "gemini",
+): Promise<ExtractionRunResponse> {
+  const response = await fetch(
+    `/api/v1/workspaces/${workspaceId}/recordings/${recordingId}/transcript/re-extract`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to re-extract transcript (${response.status})`);
+  }
+  return (await response.json()) as ExtractionRunResponse;
 }
 
 export async function setRecordingRetention(

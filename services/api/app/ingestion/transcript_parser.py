@@ -23,6 +23,7 @@ class ParsedSegment:
     raw_text: str
     line_number: int
     timestamp_ms: int
+    end_timestamp_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class ParsedTranscript:
     normalized_text: str
     source_hash: str
     segments: tuple[ParsedSegment, ...]
+    source_text: str | None = None
 
 
 def _timestamp_ms(value: str, line_number: int) -> int:
@@ -94,4 +96,5 @@ def parse_transcript(text: str, meeting_id: str) -> ParsedTranscript:
         normalized_text=normalized_text,
         source_hash=source_hash,
         segments=tuple(segments),
+        source_text=normalized_text,
     )

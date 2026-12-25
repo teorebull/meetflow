@@ -135,11 +135,17 @@ class TranscriptCorrectionModel(Base):
     )
     original_text: Mapped[str] = mapped_column(Text, nullable=False)
     corrected_text: Mapped[str] = mapped_column(Text, nullable=False)
+    corrected_speaker_person_id: Mapped[str | None] = mapped_column(
+        ForeignKey("people.id"), nullable=True
+    )
     editor: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(nullable=False)
 
     recording: Mapped["RecordingModel"] = relationship()
     segment: Mapped[SegmentModel] = relationship()
+    corrected_speaker_person: Mapped["PersonModel | None"] = relationship(
+        foreign_keys=[corrected_speaker_person_id]
+    )
 
 
 class TopicModel(Base):

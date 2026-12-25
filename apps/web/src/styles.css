@@ -437,6 +437,37 @@ body {
   gap: 14px;
 }
 
+.teams-import-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #e1e4ef;
+}
+
+.teams-import-form .eyebrow {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.teams-import-form label {
+  display: grid;
+  gap: 5px;
+  color: #687087;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.teams-import-form input {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #dfe3ef;
+  border-radius: 8px;
+  background: white;
+  font: inherit;
+}
+
 .live-start-controls label:not(.consent-check) {
   display: grid;
   gap: 5px;

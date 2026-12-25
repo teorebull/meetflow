@@ -15,6 +15,7 @@ class MeetingImportRequest(BaseModel):
     timezone: str = Field(min_length=1)
     transcript_text: str = Field(min_length=1)
     workspace_name: str | None = None
+    source_format: Literal["text", "teams_vtt"] = "text"
 
 
 class MeetingSummary(BaseModel):
@@ -135,6 +136,8 @@ class LiveTranscriptionSessionResponse(BaseModel):
     status: str
     recording_id: str | None = None
     transcript_id: str | None = None
+    extraction_run_id: str | None = None
+    extraction_status: str = "pending"
     provisional_segments: list[Segment] = Field(default_factory=list)
     finalized_segments: list[Segment] = Field(default_factory=list)
 
@@ -143,6 +146,8 @@ class TranscriptionResponse(BaseModel):
     recording: RecordingResponse
     transcript_id: str
     segments: list[Segment]
+    extraction_run_id: str | None = None
+    extraction_status: Literal["completed", "failed", "skipped"] = "skipped"
 
 
 class RecordingListResponse(BaseModel):
@@ -153,6 +158,17 @@ class TranscriptCorrectionRequest(BaseModel):
     segment_id: str = Field(min_length=1)
     corrected_text: str = Field(min_length=1)
     editor: str = Field(min_length=1)
+
+
+class TranscriptSpeakerCorrectionRequest(BaseModel):
+    segment_id: str = Field(min_length=1)
+    speaker_person_id: str = Field(min_length=1)
+    editor: str = Field(min_length=1)
+
+
+class WorkspacePersonResponse(BaseModel):
+    id: str
+    display_name: str
 
 
 class TranscriptResponse(BaseModel):

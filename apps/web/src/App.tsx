@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   askQuestion,
+  assignTranscriptSpeaker,
   fetchActivityGraph,
   correctTranscriptSegment,
   deleteRecording,
@@ -14,6 +15,7 @@ import {
   fetchModelStatus,
   fetchOllamaModels,
   fetchProjectActions,
+  fetchWorkspacePeople,
   fetchRecordingTranscript,
   fetchRecordings,
   fetchPersonTimeline,
@@ -23,11 +25,13 @@ import {
   fetchWorkspaceMeetings,
   connectLiveTranscription,
   reviewProposal,
+  reextractRecordingTranscript,
   runExtraction,
   setProjectActionStatus,
   setRecordingRetention,
   searchSegments,
   startLiveTranscription,
+  importTeamsVtt,
   transcribeRecording,
   uploadRecording,
   updateProjectAction,
@@ -50,6 +54,7 @@ import type {
   Recording,
   LiveTranscriptionSession,
   Segment,
+  WorkspacePerson,
   TranscriptResponse,
   WorkspaceOverview,
 } from "./types";
@@ -61,6 +66,7 @@ export function App() {
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
   const [activityGraph, setActivityGraph] = useState<ActivityGraphResponse | null>(null);
   const [recordings, setRecordings] = useState<Recording[]>([]);
+  const [workspacePeople, setWorkspacePeople] = useState<WorkspacePerson[]>([]);
   const [recordingTranscript, setRecordingTranscript] = useState<TranscriptResponse | null>(null);
   const [liveSession, setLiveSession] = useState<LiveTranscriptionSession | null>(null);
   const [liveSegments, setLiveSegments] = useState<Segment[]>([]);
@@ -70,6 +76,12 @@ export function App() {
   const [retentionDate, setRetentionDate] = useState("");
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [audioTitle, setAudioTitle] = useState("");
+  const [teamsVttFile, setTeamsVttFile] = useState<File | null>(null);
+  const [teamsVttTitle, setTeamsVttTitle] = useState("");
+  const [teamsVttMeetingId, setTeamsVttMeetingId] = useState("");
+  const [teamsVttStartedAt, setTeamsVttStartedAt] = useState(
+    new Date().toISOString().slice(0, 16),
+  );
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [transcriptionProvider, setTranscriptionProvider] = useState<
     "fixture" | "faster-whisper" | "gemini"
@@ -129,6 +141,7 @@ export function App() {
         return Promise.all([
           fetchPaginationTimeline(),
           fetchWorkspaceMeetings(meeting.workspace.id),
+          fetchWorkspacePeople(meeting.workspace.id),
           fetchActivityGraph(meeting.workspace.id),
           fetchRecordings(meeting.workspace.id),
           fetchProposals(meeting.workspace.id, true),
@@ -138,11 +151,12 @@ export function App() {
           fetchTopicTimeline(meeting.workspace.id, "api-pagination"),
         ]);
       })
-      .then(async ([commitmentTimeline, meetingList, graph, recordingList, proposalList, actionList, workspaceOverview, person, topic]) => {
+      .then(async ([commitmentTimeline, meetingList, people, graph, recordingList, proposalList, actionList, workspaceOverview, person, topic]) => {
         setTimeline(commitmentTimeline);
         setMeetings(meetingList.meetings);
         setActivityGraph(graph);
         setRecordings(recordingList.recordings);
+        setWorkspacePeople(people);
         setProposals(proposalList.proposals);
         setActions(actionList.actions);
         setOverview(workspaceOverview);
@@ -300,6 +314,39 @@ export function App() {
     }
   }
 
+  async function assignSpeaker(segmentId: string, personId: string) {
+    if (!data || !recordingTranscript || !personId) return;
+    try {
+      setRecordingTranscript(
+        await assignTranscriptSpeaker(
+          data.workspace.id,
+          recordingTranscript.recording.id,
+          segmentId,
+          personId,
+        ),
+      );
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to assign speaker");
+    }
+  }
+
+  async function reextractCurrentRecording() {
+    if (!data || !recordingTranscript) return;
+    setIsRunningExtraction(true);
+    try {
+      const run = await reextractRecordingTranscript(
+        data.workspace.id,
+        recordingTranscript.recording.id,
+        modelProvider === "gemini" ? "gemini" : "fixture",
+      );
+      setProposals((current) => [...current, ...run.proposals]);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to re-extract transcript");
+    } finally {
+      setIsRunningExtraction(false);
+    }
+  }
+
   function readAudioDuration(file: File): Promise<number> {
     return new Promise((resolve, reject) => {
       const objectUrl = URL.createObjectURL(file);
@@ -351,6 +398,32 @@ export function App() {
     }
   }
 
+  async function handleTeamsVttImport(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!data || !teamsVttFile || !teamsVttTitle || !teamsVttMeetingId) return;
+    try {
+      await importTeamsVtt(
+        data.workspace.id,
+        {
+          meetingId: teamsVttMeetingId,
+          title: teamsVttTitle,
+          startedAt: new Date(teamsVttStartedAt).toISOString(),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        },
+        await teamsVttFile.text(),
+      );
+      setMeetings((await fetchWorkspaceMeetings(data.workspace.id)).meetings);
+      setProposals(
+        (await fetchProposals(data.workspace.id, true)).proposals,
+      );
+      setTeamsVttFile(null);
+      setTeamsVttTitle("");
+      setTeamsVttMeetingId("");
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Unable to import Teams transcript");
+    }
+  }
+
   async function startLiveMicrophone() {
     if (!data || liveSession) return;
     setError(null);
@@ -380,9 +453,11 @@ export function App() {
           void Promise.all([
             fetchRecordings(data.workspace.id),
             fetchRecordingTranscript(data.workspace.id, update.recording_id),
-          ]).then(([recordingList, transcript]) => {
+            fetchProposals(data.workspace.id, true),
+          ]).then(([recordingList, transcript, proposalList]) => {
             setRecordings(recordingList.recordings);
             setRecordingTranscript(transcript);
+            setProposals(proposalList.proposals);
           });
         }
       };
@@ -469,7 +544,7 @@ export function App() {
         data.workspace.id,
         recording.id,
         transcriptionProvider,
-        transcriptionProvider === "gemini" ? "gemini-transcribe-1" : undefined,
+        undefined,
       );
       setRecordingTranscript(transcript);
       setRecordings((current) =>
@@ -477,6 +552,8 @@ export function App() {
           item.id === transcript.recording.id ? transcript.recording : item,
         ),
       );
+      const updatedProposals = await fetchProposals(data.workspace.id, true);
+      setProposals(updatedProposals.proposals);
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Unable to transcribe recording");
     } finally {
@@ -808,6 +885,48 @@ export function App() {
             </li>
           ))}
         </ol>
+        <form className="teams-import-form" onSubmit={handleTeamsVttImport}>
+          <p className="eyebrow">Import from Microsoft Teams</p>
+          <label>
+            Teams WebVTT transcript
+            <input
+              accept=".vtt,text/vtt"
+              type="file"
+              onChange={(event) => setTeamsVttFile(event.target.files?.[0] ?? null)}
+            />
+          </label>
+          <label>
+            Meeting title
+            <input
+              value={teamsVttTitle}
+              onChange={(event) => setTeamsVttTitle(event.target.value)}
+              placeholder="Weekly project meeting"
+            />
+          </label>
+          <label>
+            Meeting ID
+            <input
+              value={teamsVttMeetingId}
+              onChange={(event) => setTeamsVttMeetingId(event.target.value)}
+              placeholder="teams-2026-12-25"
+            />
+          </label>
+          <label>
+            Started at
+            <input
+              type="datetime-local"
+              value={teamsVttStartedAt}
+              onChange={(event) => setTeamsVttStartedAt(event.target.value)}
+            />
+          </label>
+          <button
+            className="secondary-button"
+            disabled={!teamsVttFile || !teamsVttTitle || !teamsVttMeetingId}
+            type="submit"
+          >
+            Import Teams transcript
+          </button>
+        </form>
       </section>
 
       <section className="card audio-import-card" aria-labelledby="audio-import-title">
@@ -977,6 +1096,13 @@ export function App() {
             <button type="button" onClick={() => void removeRecording()}>
               Delete recording
             </button>
+            <button
+              type="button"
+              onClick={() => void reextractCurrentRecording()}
+              disabled={isRunningExtraction}
+            >
+              {isRunningExtraction ? "Re-extracting…" : "Re-extract corrected transcript"}
+            </button>
           </div>
           <audio
             key={recordingTranscript.recording.id}
@@ -991,6 +1117,24 @@ export function App() {
           <div className="audio-transcript">
             {recordingTranscript.segments.map((segment) => (
               <article className="audio-segment" key={segment.id}>
+                <label className="speaker-assignment">
+                  Speaker
+                  <select
+                    value={workspacePeople.find(
+                      (person) => person.display_name === segment.speaker,
+                    )?.id ?? ""}
+                    onChange={(event) =>
+                      void assignSpeaker(segment.id, event.target.value)
+                    }
+                  >
+                    <option value="">{segment.speaker}</option>
+                    {workspacePeople.map((person) => (
+                      <option key={person.id} value={person.id}>
+                        {person.display_name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button
                   type="button"
                   onClick={() => {
